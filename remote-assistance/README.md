@@ -111,3 +111,7 @@ Si se cierra el seguimiento de cuidado, al volver a tocar el ícono se reanuda c
 El título, la pantalla simple y la notificación visible muestran la versión de JolufaSoft Remote. Con el relay actualizado, la lista del controlador muestra también la versión que reportó el dispositivo asistido.
 
 Desde una sesión autorizada entra en **Aplicaciones → Actualizar JolufaSoft Remote** y elige el APK firmado con el certificado permanente. El controlador verifica el paquete y el certificado antes de ofrecerlo. Se instala con la opción de reemplazo de Android y el sistema verifica la firma de la instalación existente. La sesión puede interrumpirse durante el reemplazo. El teléfono intenta restablecer el servicio si ya estaba configurado y conserva los permisos. Si el túnel no puede recuperarse, abre el ícono en el asistido. Vuelve a la lista del controlador para ver el nuevo estado y versión.
+
+### Pulsar para hablar
+
+En **Cuidado y localización**, mantén pulsado el botón para grabar hasta tres segundos y suelta para enviar. En el teléfono que recibe, habilita previamente **Permitir mensajes del teléfono vinculado** y **Reproducir notas de voz**. Los clips se cifran y el relay usa la cola de avisos. La grabación usa el micrófono de quien está pulsando el botón. Actualiza el relay para aceptar el tamaño de las notas.

@@ -232,7 +232,7 @@ class Relay:
         box = data.get("box", "")
         if not isinstance(event_id, str) or not re.fullmatch(r"[a-f0-9]{32}", event_id):
             return 400, {}
-        if not isinstance(box, str) or not re.fullmatch(r"[A-Za-z0-9_=-]{40,3500}", box):
+        if not isinstance(box, str) or not re.fullmatch(r"[A-Za-z0-9_=-]{40,11000}", box):
             return 400, {}
         if channel not in self.alerts and len(self.alerts) >= 256:
             return 429, {}
@@ -348,7 +348,8 @@ class Handler(BaseHTTPRequestHandler):
         status = 400
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if 0 < size <= 4096:
+            limit = 12_000 if path == "/alerts/publish" else 4096
+            if 0 < size <= limit:
                 data = json.loads(self.rfile.read(size))
                 if isinstance(data, dict):
                     with self.server.state_lock:

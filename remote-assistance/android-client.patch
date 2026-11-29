@@ -91,15 +91,16 @@ index 9bfb72f..a970d47 100644
  
      @Test fun restartingUpdatesTheSameNotificationInsteadOfStackingThem() {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9..57ecd34 100644
+index 21f85d9..d1fb1a7 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
-@@ -3,6 +3,21 @@
+@@ -3,6 +3,22 @@
      xmlns:tools="http://schemas.android.com/tools">
  
      <uses-permission android:name="android.permission.INTERNET" />
 +    <uses-permission android:name="android.permission.RECEIVE_SMS" />
 +    <uses-permission android:name="android.permission.READ_SMS" />
++    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 +    <uses-permission android:name="android.permission.READ_CALL_LOG" />
 +    <uses-permission android:name="android.permission.SEND_SMS" />
 +    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -116,7 +117,7 @@ index 21f85d9..57ecd34 100644
      <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
      <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" android:maxSdkVersion="33" />
      <!-- Keeps a mirroring session and its remote audio alive while the app is not on screen. -->
-@@ -34,7 +49,8 @@
+@@ -34,7 +50,8 @@
        everywhere. The mirror screen keeps the older Back on every version: see MirrorActivity.
      -->
      <application
@@ -126,7 +127,7 @@ index 21f85d9..57ecd34 100644
          android:dataExtractionRules="@xml/data_extraction_rules"
          android:enableOnBackInvokedCallback="false"
          tools:targetApi="33"
-@@ -45,34 +61,44 @@
+@@ -45,34 +62,44 @@
          android:supportsRtl="true"
          android:theme="@style/Theme.ScrcpyRemote">
  
@@ -193,7 +194,7 @@ index 21f85d9..57ecd34 100644
  
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
-@@ -92,6 +118,23 @@
+@@ -92,6 +119,23 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -376,7 +377,7 @@ index 0000000..98c7274
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
 new file mode 100644
-index 0000000..e75961f
+index 0000000..a46df00
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
 @@ -0,0 +1,151 @@
@@ -512,7 +513,7 @@ index 0000000..e75961f
 +                settings.getString(RemoteAlerts.BACKUP, "").orEmpty() != spare) {
 +                edit.remove("seen").remove(RemoteAlerts.COMMANDS)
 +                CareSettings.prefs(this).edit().remove("position").remove("position_time")
-+                    .remove(CareSettings.ALLOW_RING).remove(CareHistory.CALLS).remove(CareHistory.SMS).apply()
++                    .remove(CareSettings.ALLOW_RING).remove(CareSettings.VOICE).remove(CareHistory.CALLS).remove(CareHistory.SMS).apply()
 +                stopService(Intent(this, CareService::class.java))
 +            }
 +            edit.apply()
@@ -598,10 +599,10 @@ index 0000000..7cd74f3
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000..bed29fa
+index 0000000..f642900
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,283 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -634,6 +635,10 @@ index 0000000..bed29fa
 +    private val settings by lazy { CareSettings.prefs(this) }
 +    private val alerts by lazy { RemoteAlerts.prefs(this) }
 +    private lateinit var position: TextView
++    private lateinit var voiceCapture: CareVoiceCapture
++    private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
++        toast(if (it) R.string.care_voice_hold else R.string.care_voice_permission)
++    }
 +
 +    private val permission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
 +        startCareIfReady()
@@ -690,11 +695,32 @@ index 0000000..bed29fa
 +        button(R.string.care_send_ring) { sendCommand(RemoteAlerts.RING) }
 +        button(R.string.care_send_message) { sendCommand(RemoteAlerts.MESSAGE) }
 +        val allowCommands = toggle(R.string.care_allow_commands, alerts.getBoolean(RemoteAlerts.COMMANDS, false))
++        val voice = Button(this).apply { setText(R.string.care_voice_hold) }.also(form::addView)
++        voiceCapture = CareVoiceCapture(this) { recording ->
++            voice.setText(if (recording) R.string.care_voice_recording else R.string.care_voice_hold)
++        }
++        fun startVoice() {
++            if (!linked()) return
++            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
++                microphone.launch(Manifest.permission.RECORD_AUDIO)
++            else if (!voiceCapture.start()) toast(R.string.care_voice_permission)
++        }
++        voice.setOnClickListener { if (voiceCapture.recording) voiceCapture.finish(true) else startVoice() }
++        voice.setOnTouchListener { _, event ->
++            when (event.actionMasked) {
++                android.view.MotionEvent.ACTION_DOWN -> { startVoice(); true }
++                android.view.MotionEvent.ACTION_UP -> { voiceCapture.finish(true); true }
++                android.view.MotionEvent.ACTION_CANCEL -> { voiceCapture.finish(false); true }
++                else -> true
++            }
++        }
++        val allowVoice = toggle(R.string.care_voice_allow, settings.getBoolean(CareSettings.VOICE, false))
 +        val allowRing = toggle(R.string.care_allow_ring, settings.getBoolean(CareSettings.ALLOW_RING, false))
 +        button(R.string.care_save_commands) {
 +            if (allowCommands.isChecked && !linked()) return@button
 +            alerts.edit().putBoolean(RemoteAlerts.COMMANDS, allowCommands.isChecked).apply()
-+            settings.edit().putBoolean(CareSettings.ALLOW_RING, allowCommands.isChecked && allowRing.isChecked).apply()
++            settings.edit().putBoolean(CareSettings.ALLOW_RING, allowCommands.isChecked && allowRing.isChecked)
++                .putBoolean(CareSettings.VOICE, allowCommands.isChecked && allowVoice.isChecked).apply()
 +            if (allowCommands.isChecked && Build.VERSION.SDK_INT >= 33 &&
 +                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
 +                alertPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -768,6 +794,11 @@ index 0000000..bed29fa
 +    override fun onResume() {
 +        super.onResume()
 +        showPosition()
++    }
++
++    override fun onStop() {
++        if (::voiceCapture.isInitialized) voiceCapture.finish(send = false)
++        super.onStop()
 +    }
 +
 +    private fun applyCommands() {
@@ -1671,10 +1702,10 @@ index 0000000..c668a2a
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareSettings.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareSettings.kt
 new file mode 100644
-index 0000000..978fad7
+index 0000000..58d4018
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareSettings.kt
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,72 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.content.Context
@@ -1719,6 +1750,7 @@ index 0000000..978fad7
 +    const val AREAS = "areas"
 +    const val PACKAGES = "watched_packages"
 +    const val OFFLINE = "offline_sms_number"
++    const val VOICE = "allow_voice"
 +    const val ALLOW_RING = "allow_ring"
 +    const val STOP = "com.jolufasoft.remote.STOP_CARE_RING"
 +
@@ -1746,12 +1778,143 @@ index 0000000..978fad7
 +
 +    fun settingsIntent(context: Context) = Intent(context, CareActivity::class.java)
 +}
+diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareVoice.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareVoice.kt
+new file mode 100644
+index 0000000..281f0f6
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/alerts/CareVoice.kt
+@@ -0,0 +1,125 @@
++package com.scrcpy.remote.alerts
++
++import android.app.Notification
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.content.Context
++import android.media.AudioAttributes
++import android.media.MediaPlayer
++import android.media.MediaRecorder
++import android.os.Build
++import android.os.Handler
++import android.os.Looper
++import android.util.Base64
++import com.scrcpy.remote.R
++import java.io.File
++
++internal class CareVoiceCapture(private val context: Context, private val state: (Boolean) -> Unit) {
++    private var recorder: MediaRecorder? = null
++    private var path: File? = null
++    private val main = Handler(Looper.getMainLooper())
++    private val deadline = Runnable { finish(send = true) }
++
++    val recording: Boolean get() = recorder != null
++
++    @Suppress("DEPRECATION")
++    fun start(): Boolean {
++        if (recorder != null) return false
++        return runCatching {
++            val file = File.createTempFile("voice-send-", ".amr", context.cacheDir)
++            path = file
++            val current = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else MediaRecorder()
++            recorder = current
++            current.setAudioSource(MediaRecorder.AudioSource.MIC)
++            current.setOutputFormat(MediaRecorder.OutputFormat.AMR_NB)
++            current.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB)
++            current.setAudioChannels(1)
++            current.setAudioSamplingRate(8000)
++            current.setAudioEncodingBitRate(12_200)
++            current.setOutputFile(file.absolutePath)
++            current.setOnErrorListener { _, _, _ -> finish(send = false) }
++            current.prepare()
++            current.start()
++            main.postDelayed(deadline, 3_000)
++            state(true)
++            true
++        }.getOrElse {
++            finish(send = false)
++            path?.delete()
++            path = null
++            false
++        }
++    }
++
++    fun finish(send: Boolean) {
++        val current = recorder ?: return
++        main.removeCallbacks(deadline)
++        recorder = null
++        val file = path
++        path = null
++        val stopped = runCatching { current.stop() }.isSuccess
++        current.release()
++        state(false)
++        if (file != null) {
++            try {
++                if (send && stopped && file.length() in 12..MAX_BYTES.toLong()) {
++                    val sound = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP or Base64.URL_SAFE)
++                    RemoteAlerts.publishVoice(context, sound)
++                }
++            } finally {
++                file.delete()
++            }
++        }
++    }
++
++    companion object { const val MAX_BYTES = 6_000 }
++}
++
++internal object CareVoicePlayback {
++    private val main = Handler(Looper.getMainLooper())
++    private var player: MediaPlayer? = null
++    private var playingFile: File? = null
++
++    fun receive(context: Context, encoded: String) {
++        if (encoded.length !in 16..(CareVoiceCapture.MAX_BYTES * 4 / 3 + 8)) return
++        val app = context.applicationContext
++        val audio = runCatching { Base64.decode(encoded, Base64.URL_SAFE) }.getOrNull() ?: return
++        if (audio.size !in 12..CareVoiceCapture.MAX_BYTES || !audio.copyOfRange(0, 6).contentEquals("#!AMR\n".toByteArray())) return
++        main.post {
++            if (!CareSettings.prefs(app).getBoolean(CareSettings.VOICE, false) || !RemoteAlerts.permissions(app)) return@post
++            clear()
++            runCatching {
++                val file = File.createTempFile("voice-receive-", ".amr", app.cacheDir)
++                playingFile = file
++                file.writeBytes(audio)
++                val current = MediaPlayer()
++                player = current
++                current.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
++                current.setDataSource(file.absolutePath)
++                current.setOnCompletionListener { if (player === current) clear() }
++                current.setOnErrorListener { _, _, _ -> if (player === current) clear(); true }
++                current.setOnPreparedListener {
++                    if (player === current && CareSettings.prefs(app).getBoolean(CareSettings.VOICE, false)) {
++                        current.start()
++                        main.postDelayed({ if (player === current) clear() }, 5_000)
++                    } else if (player === current) clear()
++                }
++                current.prepareAsync()
++                val notifications = app.getSystemService(NotificationManager::class.java)
++                notifications.createNotificationChannel(NotificationChannel("care_voice", app.getString(R.string.care_voice),
++                    NotificationManager.IMPORTANCE_LOW))
++                notifications.notify(15561, Notification.Builder(app, "care_voice")
++                    .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(app.getString(R.string.care_voice))
++                    .setContentText(app.getString(R.string.care_voice_incoming)).setVisibility(Notification.VISIBILITY_PRIVATE)
++                    .setTimeoutAfter(12_000).build())
++            }.onFailure { clear() }
++        }
++    }
++
++    private fun clear() {
++        player?.release()
++        player = null
++        playingFile?.delete()
++        playingFile = null
++    }
++}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
 new file mode 100644
-index 0000000..d0f1460
+index 0000000..43b874f
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,230 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.app.Notification
@@ -1792,6 +1955,7 @@ index 0000000..d0f1460
 +    const val APP = "app_open"
 +    const val MESSAGE = "care_message"
 +    const val RING = "care_ring"
++    const val VOICE = "care_voice"
 +    const val COMMANDS = "care_commands"
 +
 +    private const val CHANNEL_SMS = "alert_sms"
@@ -1823,6 +1987,16 @@ index 0000000..d0f1460
 +            event.put("lat", lat).put("lon", lon).put("accuracy", accuracy.toDouble())
 +            if (zones != null) event.put("zones", zones)
 +        }
++        publishEvent(app, event)
++    }
++
++    fun publishVoice(context: Context, audio: String) {
++        val event = JSONObject().put("type", VOICE).put("time", System.currentTimeMillis())
++            .put("requester", CareSettings.localId(context)).put("audio", audio)
++        publishEvent(context.applicationContext, event)
++    }
++
++    private fun publishEvent(app: Context, event: JSONObject) {
 +        val key = prefs(app).getString(KEY, "").orEmpty()
 +        val hosts = servers(app)
 +        if (!validKey(key) || hosts.isEmpty()) return
@@ -1926,11 +2100,14 @@ index 0000000..d0f1460
 +            if (settings.getString(KEY, "") != key || host !in servers(context)) return
 +            val age = System.currentTimeMillis() - event.optLong("time")
 +            val type = event.optString("type")
-+            if (type == MESSAGE || type == RING || type == CareHistory.REQUEST) {
++            if (type == MESSAGE || type == RING || type == VOICE || type == CareHistory.REQUEST) {
 +                if (age in -15_000L..30_000L && settings.getBoolean(COMMANDS, false) &&
 +                    event.optString("requester").isNotBlank() && event.optString("requester") != CareSettings.localId(context)) {
-+                    if (type == CareHistory.REQUEST) CareHistory.reply(context, event)
-+                    else CareNotifications.command(context, event)
++                    when (type) {
++                        CareHistory.REQUEST -> CareHistory.reply(context, event)
++                        VOICE -> CareVoicePlayback.receive(context, event.optString("audio"))
++                        else -> CareNotifications.command(context, event)
++                    }
 +                }
 +            } else if (age in -30_000L..180_000L && settings.getBoolean(RECEIVE, false)) {
 +                if (type == LOCATION) CareSettings.recordPosition(context, event)
@@ -5541,10 +5718,10 @@ index 0000000..6a3d935
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000..1d139fd
+index 0000000..c2457f9
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,261 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -5799,6 +5976,12 @@ index 0000000..1d139fd
 +    <string name="care_map_osm_attribution">© OpenStreetMap contributors</string>
 +    <string name="apps_update_remote">Actualizar JolufaSoft Remote</string>
 +    <string name="apps_update_invalid">Selecciona un APK de JolufaSoft Remote firmado con su certificado permanente.</string>
++    <string name="care_voice">Nota de voz de JolufaSoft Remote</string>
++    <string name="care_voice_hold">Mantén pulsado para hablar</string>
++    <string name="care_voice_recording">Grabando · suelta para enviar</string>
++    <string name="care_voice_permission">Revisa el permiso de micrófono para enviar voz.</string>
++    <string name="care_voice_allow">Reproducir notas de voz del teléfono vinculado</string>
++    <string name="care_voice_incoming">Reproduciendo una nota de voz</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699..2d77dc8 100644
