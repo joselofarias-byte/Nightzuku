@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392..33aa186 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..11214108a88649fc629bc6ce1d35cd67ef9115a3 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,7 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -20,8 +20,8 @@ index 6a5a392..33aa186 100644
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 16
-+        versionName = "0.9.5-beta"
++        versionCode = 17
++        versionName = "0.9.6-beta"
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          buildConfigField("String", "PUBLISHER_NAME", buildConfigString(publisherName))
          buildConfigField("String", "PUBLISHER_EMAIL", buildConfigString(publisherEmail))
@@ -46,7 +46,7 @@ index 6a5a392..33aa186 100644
      testImplementation(libs.junit)
      androidTestImplementation(libs.androidx.test.runner)
 diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
-index 2418380..e50c997 100644
+index 2418380f71a81aecbb0d1afaa48cda357e4d0de5..e50c997d63c18d0fe252d2a30fd764df4a55979a 100644
 --- a/app/proguard-rules.pro
 +++ b/app/proguard-rules.pro
 @@ -32,3 +32,7 @@
@@ -58,7 +58,7 @@ index 2418380..e50c997 100644
 +-keep class com.jcraft.jsch.** { *; }
 +-dontwarn com.jcraft.jsch.**
 diff --git a/app/src/androidTest/java/com/scrcpy/remote/session/MirrorSessionServiceTest.kt b/app/src/androidTest/java/com/scrcpy/remote/session/MirrorSessionServiceTest.kt
-index 9bfb72f..a970d47 100644
+index 9bfb72faa80bdd0e4b97c5c43c586589b02a27d9..a970d4730fe2c972db3972f5ab79b8b5fac9af72 100644
 --- a/app/src/androidTest/java/com/scrcpy/remote/session/MirrorSessionServiceTest.kt
 +++ b/app/src/androidTest/java/com/scrcpy/remote/session/MirrorSessionServiceTest.kt
 @@ -154,25 +154,13 @@ class MirrorSessionServiceTest {
@@ -91,7 +91,7 @@ index 9bfb72f..a970d47 100644
  
      @Test fun restartingUpdatesTheSameNotificationInsteadOfStackingThem() {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9..d1fb1a7 100644
+index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61aea2df73 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,22 @@
@@ -220,7 +220,7 @@ index 21f85d9..d1fb1a7 100644
              android:exported="false"
 diff --git a/app/src/main/assets/open-source/licenses/maplibre-native-LICENSE.txt b/app/src/main/assets/open-source/licenses/maplibre-native-LICENSE.txt
 new file mode 100644
-index 0000000..3b7caec
+index 0000000000000000000000000000000000000000..3b7caec7e91d1f93f18a072dc7f418c768b8f5e6
 --- /dev/null
 +++ b/app/src/main/assets/open-source/licenses/maplibre-native-LICENSE.txt
 @@ -0,0 +1,30 @@
@@ -255,7 +255,7 @@ index 0000000..3b7caec
 +NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 +SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 diff --git a/app/src/main/assets/open-source/notices.json b/app/src/main/assets/open-source/notices.json
-index a29ada3..fa12f81 100644
+index a29ada3065edbdb4b1228a40f56dfba8a1623d1f..fa12f814269298db98883aa0ca71725327095ad9 100644
 --- a/app/src/main/assets/open-source/notices.json
 +++ b/app/src/main/assets/open-source/notices.json
 @@ -104,6 +104,14 @@
@@ -275,7 +275,7 @@ index a29ada3..fa12f81 100644
  }
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt
 new file mode 100644
-index 0000000..98c7274
+index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda3318554935adbc
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt
 @@ -0,0 +1,96 @@
@@ -377,7 +377,7 @@ index 0000000..98c7274
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
 new file mode 100644
-index 0000000..a46df00
+index 0000000000000000000000000000000000000000..a46df003f252b07db37f67f73478037a37c52ae3
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
 @@ -0,0 +1,151 @@
@@ -534,7 +534,7 @@ index 0000000..a46df00
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertSources.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertSources.kt
 new file mode 100644
-index 0000000..7cd74f3
+index 0000000000000000000000000000000000000000..7cd74f391a707d17c403dd178e52a0ed847f19ed
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertSources.kt
 @@ -0,0 +1,59 @@
@@ -599,7 +599,7 @@ index 0000000..7cd74f3
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000..f642900
+index 0000000000000000000000000000000000000000..f642900b9df7436420fa415f69620bc73ac09688
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 @@ -0,0 +1,283 @@
@@ -888,7 +888,7 @@ index 0000000..f642900
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
 new file mode 100644
-index 0000000..2f1f1cb
+index 0000000000000000000000000000000000000000..2f1f1cb80d864b8fe7e5463bdd0648cce6ffaaf6
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
 @@ -0,0 +1,137 @@
@@ -1031,7 +1031,7 @@ index 0000000..2f1f1cb
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackupActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackupActivity.kt
 new file mode 100644
-index 0000000..79c2d8e
+index 0000000000000000000000000000000000000000..79c2d8eb340c29ec0511d69b30d381b744891ad6
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackupActivity.kt
 @@ -0,0 +1,153 @@
@@ -1190,7 +1190,7 @@ index 0000000..79c2d8e
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareHistory.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareHistory.kt
 new file mode 100644
-index 0000000..b988a80
+index 0000000000000000000000000000000000000000..b988a80a14d4758ac0548822d5a074f020510f42
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareHistory.kt
 @@ -0,0 +1,82 @@
@@ -1278,7 +1278,7 @@ index 0000000..b988a80
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareMapActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareMapActivity.kt
 new file mode 100644
-index 0000000..f69fb6a
+index 0000000000000000000000000000000000000000..f69fb6a1e3bb4263b1c3d85c1fc7ac55236aa4f2
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareMapActivity.kt
 @@ -0,0 +1,141 @@
@@ -1425,7 +1425,7 @@ index 0000000..f69fb6a
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareNotifications.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareNotifications.kt
 new file mode 100644
-index 0000000..237aa0e
+index 0000000000000000000000000000000000000000..237aa0eedc705d560e1cd553359f91b73d5ca2a3
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareNotifications.kt
 @@ -0,0 +1,79 @@
@@ -1510,7 +1510,7 @@ index 0000000..237aa0e
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
 new file mode 100644
-index 0000000..c668a2a
+index 0000000000000000000000000000000000000000..c668a2a0b959197beba3a5b78a25e90280c4c6dd
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
 @@ -0,0 +1,186 @@
@@ -1702,7 +1702,7 @@ index 0000000..c668a2a
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareSettings.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareSettings.kt
 new file mode 100644
-index 0000000..58d4018
+index 0000000000000000000000000000000000000000..58d40187382a2aeb0acb0662ba0e6d507d531c0e
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareSettings.kt
 @@ -0,0 +1,72 @@
@@ -1780,7 +1780,7 @@ index 0000000..58d4018
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareVoice.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareVoice.kt
 new file mode 100644
-index 0000000..281f0f6
+index 0000000000000000000000000000000000000000..281f0f6c56cdef9c2a064010f635075565944eb8
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareVoice.kt
 @@ -0,0 +1,125 @@
@@ -1911,7 +1911,7 @@ index 0000000..281f0f6
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
 new file mode 100644
-index 0000000..43b874f
+index 0000000000000000000000000000000000000000..43b874f6b250e5fca8180eaa381313d5363bbd64
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
 @@ -0,0 +1,230 @@
@@ -2147,7 +2147,7 @@ index 0000000..43b874f
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AppLock.kt b/app/src/main/java/com/scrcpy/remote/assist/AppLock.kt
 new file mode 100644
-index 0000000..fe75d1a
+index 0000000000000000000000000000000000000000..fe75d1a7c22f5ce5775f882426268ea868660ea9
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AppLock.kt
 @@ -0,0 +1,93 @@
@@ -2246,7 +2246,7 @@ index 0000000..fe75d1a
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistDeviceAdmin.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistDeviceAdmin.kt
 new file mode 100644
-index 0000000..b17bc7b
+index 0000000000000000000000000000000000000000..b17bc7b34e7ad6dca4c2fa7ddd7528e70fdb73f2
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AssistDeviceAdmin.kt
 @@ -0,0 +1,5 @@
@@ -2257,7 +2257,7 @@ index 0000000..b17bc7b
 +class AssistDeviceAdmin : DeviceAdminReceiver()
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt
 new file mode 100644
-index 0000000..22fcef2
+index 0000000000000000000000000000000000000000..22fcef212a0c292cfd5be681dab759f8e01e8e67
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt
 @@ -0,0 +1,182 @@
@@ -2445,7 +2445,7 @@ index 0000000..22fcef2
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
 new file mode 100644
-index 0000000..cb8da84
+index 0000000000000000000000000000000000000000..cb8da846e697097c51db01b1108f077ec5884a9d
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
 @@ -0,0 +1,192 @@
@@ -2643,7 +2643,7 @@ index 0000000..cb8da84
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt b/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt
 new file mode 100644
-index 0000000..edff895
+index 0000000000000000000000000000000000000000..edff89543ab3f0cc33301da07b1bad6ad80e60f0
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt
 @@ -0,0 +1,35 @@
@@ -2684,7 +2684,7 @@ index 0000000..edff895
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/LocalAdb.kt b/app/src/main/java/com/scrcpy/remote/assist/LocalAdb.kt
 new file mode 100644
-index 0000000..4e33c1f
+index 0000000000000000000000000000000000000000..4e33c1f174ddfcf98adce588121aaaecb02be756
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/LocalAdb.kt
 @@ -0,0 +1,101 @@
@@ -2791,7 +2791,7 @@ index 0000000..4e33c1f
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/LocalAdbPairingService.kt b/app/src/main/java/com/scrcpy/remote/assist/LocalAdbPairingService.kt
 new file mode 100644
-index 0000000..5dc24f7
+index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12eb70b7b0
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/LocalAdbPairingService.kt
 @@ -0,0 +1,178 @@
@@ -2975,7 +2975,7 @@ index 0000000..5dc24f7
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt b/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt
 new file mode 100644
-index 0000000..c8dcc5d
+index 0000000000000000000000000000000000000000..c8dcc5d99c1a30f10d08e5f6a99f275b483dc0ac
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt
 @@ -0,0 +1,54 @@
@@ -3035,7 +3035,7 @@ index 0000000..c8dcc5d
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/RelayWebSocket.kt b/app/src/main/java/com/scrcpy/remote/assist/RelayWebSocket.kt
 new file mode 100644
-index 0000000..ecf001d
+index 0000000000000000000000000000000000000000..ecf001ddc2ba38da13fb2f575a37e78adcb16f0b
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/RelayWebSocket.kt
 @@ -0,0 +1,116 @@
@@ -3156,7 +3156,7 @@ index 0000000..ecf001d
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/scrcpy/DeviceAppListParser.kt b/app/src/main/java/com/scrcpy/remote/scrcpy/DeviceAppListParser.kt
-index 3fed1aa..ddca757 100644
+index 3fed1aa01af76dcd66ad8e1469359de44a339d56..ddca757edfff59decf5a1d9f14d29f9ad668fae3 100644
 --- a/app/src/main/java/com/scrcpy/remote/scrcpy/DeviceAppListParser.kt
 +++ b/app/src/main/java/com/scrcpy/remote/scrcpy/DeviceAppListParser.kt
 @@ -3,7 +3,7 @@ package com.scrcpy.remote.scrcpy
@@ -3169,7 +3169,7 @@ index 3fed1aa..ddca757 100644
  /**
   * Reads the app list the scrcpy server prints for `list_apps=true`.
 diff --git a/app/src/main/java/com/scrcpy/remote/scrcpy/ScrcpySession.kt b/app/src/main/java/com/scrcpy/remote/scrcpy/ScrcpySession.kt
-index 4f22c27..01ccdbf 100644
+index 4f22c27d458d9e1cdeaeebfbe58da4e14e5ac480..01ccdbf8627a96f73cbf1e19f6ad6c9f68957f8b 100644
 --- a/app/src/main/java/com/scrcpy/remote/scrcpy/ScrcpySession.kt
 +++ b/app/src/main/java/com/scrcpy/remote/scrcpy/ScrcpySession.kt
 @@ -86,9 +86,17 @@ class ScrcpySession private constructor(
@@ -3194,7 +3194,7 @@ index 4f22c27..01ccdbf 100644
  
      /**
 diff --git a/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt b/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt
-index 4b0b2c2..c6b9bc9 100644
+index 4b0b2c2f79aeede097f7d6162421eac3b0643768..c6b9bc90c21e945c3712660eca40aea41251344c 100644
 --- a/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt
 +++ b/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt
 @@ -59,6 +59,22 @@ data class ApkDetails(
@@ -3222,7 +3222,7 @@ index 4b0b2c2..c6b9bc9 100644
                  manager.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0))
 diff --git a/app/src/main/java/com/scrcpy/remote/session/DeviceAppActions.kt b/app/src/main/java/com/scrcpy/remote/session/DeviceAppActions.kt
 new file mode 100644
-index 0000000..1ededb5
+index 0000000000000000000000000000000000000000..1ededb54ad7e35271161b97561d5a75255f5f40a
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/session/DeviceAppActions.kt
 @@ -0,0 +1,47 @@
@@ -3274,7 +3274,7 @@ index 0000000..1ededb5
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/session/DeviceAppPages.kt b/app/src/main/java/com/scrcpy/remote/session/DeviceAppPages.kt
-index f69d720..38ff6ac 100644
+index f69d7200d94fa145a4f39fca4f4c0ebfe538fd67..38ff6ac0758a44d065276ba39ec92261845a225c 100644
 --- a/app/src/main/java/com/scrcpy/remote/session/DeviceAppPages.kt
 +++ b/app/src/main/java/com/scrcpy/remote/session/DeviceAppPages.kt
 @@ -60,7 +60,7 @@ object DeviceAppPages {
@@ -3287,7 +3287,7 @@ index f69d720..38ff6ac 100644
      /**
       * Whether the session shows one of the device's own displays, which is where a page opens.
 diff --git a/app/src/main/java/com/scrcpy/remote/session/MirrorSessionService.kt b/app/src/main/java/com/scrcpy/remote/session/MirrorSessionService.kt
-index e10e3bc..488af26 100644
+index e10e3bcb5259e8d2d3a09e9a850dae440fb84e87..488af26da7d777baf62ba3e83ad16efc71d12abf 100644
 --- a/app/src/main/java/com/scrcpy/remote/session/MirrorSessionService.kt
 +++ b/app/src/main/java/com/scrcpy/remote/session/MirrorSessionService.kt
 @@ -22,7 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
@@ -3361,7 +3361,7 @@ index e10e3bc..488af26 100644
           * Starting a foreground service is rejected once the app is already in the cached state,
           * so callers must invoke this while the Activity is still stopping rather than after.
 diff --git a/app/src/main/java/com/scrcpy/remote/session/MirrorViewModel.kt b/app/src/main/java/com/scrcpy/remote/session/MirrorViewModel.kt
-index bedc9cd..fe0b2b7 100644
+index bedc9cd0fd9cbfcc41a8380766d1bb335c78d11b..fe0b2b7d4701322fcb7b8d95c26a4ae345082434 100644
 --- a/app/src/main/java/com/scrcpy/remote/session/MirrorViewModel.kt
 +++ b/app/src/main/java/com/scrcpy/remote/session/MirrorViewModel.kt
 @@ -187,6 +187,8 @@ data class DeviceAppsState(
@@ -3482,7 +3482,7 @@ index bedc9cd..fe0b2b7 100644
  
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 new file mode 100644
-index 0000000..018c977
+index 0000000000000000000000000000000000000000..018c9778ba5a1ad2441c88cb9eb216023a146dc3
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 @@ -0,0 +1,107 @@
@@ -3595,7 +3595,7 @@ index 0000000..018c977
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLockActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLockActivity.kt
 new file mode 100644
-index 0000000..fded81e
+index 0000000000000000000000000000000000000000..fded81e5cb0cf31e4eb4cb7e0ea5f9362228533c
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLockActivity.kt
 @@ -0,0 +1,195 @@
@@ -3795,7 +3795,7 @@ index 0000000..fded81e
 +        else getString(R.string.assist_wrong_local_secret)
 +    }
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/DeviceAppsDialog.kt b/app/src/main/java/com/scrcpy/remote/ui/DeviceAppsDialog.kt
-index 889a095..eec9a80 100644
+index 889a09518d0996fb5ea619155a93c6081630d8a3..eec9a80965f02d7117b2e216fde3302eff6401a7 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/DeviceAppsDialog.kt
 +++ b/app/src/main/java/com/scrcpy/remote/ui/DeviceAppsDialog.kt
 @@ -50,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
@@ -3913,7 +3913,7 @@ index 889a095..eec9a80 100644
                      DropdownMenuItem(
                          text = { Text(stringResource(page.label)) },
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/FloatingControls.kt b/app/src/main/java/com/scrcpy/remote/ui/FloatingControls.kt
-index c9ded7d..6c9ac9f 100644
+index c9ded7dbc5c1da617ce1a0d26c703568fdba7f09..6c9ac9fe4a627ef5f9b660e5f329bfcc2c6f0858 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/FloatingControls.kt
 +++ b/app/src/main/java/com/scrcpy/remote/ui/FloatingControls.kt
 @@ -609,14 +609,6 @@ private fun CompactNavigationBar(
@@ -3983,7 +3983,7 @@ index c9ded7d..6c9ac9f 100644
  }
  
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt
-index 8d31753..e7cdf09 100644
+index 8d31753e888c9587edf90a94c3fb1f23d6fcb56e..e7cdf099f58cfbaf1e09b57f6664527737669e29 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt
 +++ b/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt
 @@ -8,7 +8,6 @@ import android.content.ClipData
@@ -4004,7 +4004,7 @@ index 8d31753..e7cdf09 100644
      private val viewModel: MainViewModel by viewModels()
      private val transfers: ProfileTransferViewModel by viewModels()
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
-index b07e364..6f038ae 100644
+index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29e990d63a 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
 +++ b/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
 @@ -1,6 +1,8 @@
@@ -4255,10 +4255,10 @@ index b07e364..6f038ae 100644
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000..367d6d6
+index 0000000000000000000000000000000000000000..2fdd58add84c08d5fd4061d14532404d57137dfa
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1363 @@
+@@ -0,0 +1,1386 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -4269,7 +4269,9 @@ index 0000000..367d6d6
 +import android.content.SharedPreferences
 +import android.content.res.ColorStateList
 +import android.graphics.Typeface
++import android.graphics.drawable.ClipDrawable
 +import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.LayerDrawable
 +import android.graphics.drawable.RippleDrawable
 +import android.os.PersistableBundle
 +import android.os.Build
@@ -4399,6 +4401,10 @@ index 0000000..367d6d6
 +        header.addView(menu, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
 +        layout.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(20) })
 +        val tools = layout.card()
++        tools.addView(label(R.string.assist_adb_tools_heading, 14f, bold = true).apply {
++            ViewCompat.setAccessibilityHeading(this, true)
++            setPadding(dp(4), 0, 0, dp(6))
++        })
 +        tools.button(R.string.assist_local_devices) { startActivity(Intent(this, MainActivity::class.java)) }
 +        tools.button(R.string.assist_pair_adb) {
 +            startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_PAIRING, true))
@@ -5160,7 +5166,25 @@ index 0000000..367d6d6
 +        content.addView(strengthLabel)
 +        val strength = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
 +            max = 3
-+            progressBackgroundTintList = ColorStateList.valueOf(getColor(R.color.assist_border))
++            progressTintList = null
++            progressBackgroundTintList = null
++            val track = GradientDrawable().apply {
++                setColor(getColor(R.color.assist_border))
++                cornerRadius = dp(6).toFloat()
++            }
++            val colors = intArrayOf(
++                getColor(R.color.assist_strength_red),
++                getColor(R.color.assist_strength_red),
++                getColor(R.color.assist_strength_yellow),
++                getColor(R.color.assist_strength_green),
++            )
++            val fill = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors).apply {
++                cornerRadius = dp(6).toFloat()
++            }
++            progressDrawable = LayerDrawable(arrayOf(track, ClipDrawable(fill, Gravity.START, ClipDrawable.HORIZONTAL))).apply {
++                setId(0, android.R.id.background)
++                setId(1, android.R.id.progress)
++            }
 +            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 +        }
 +        content.addView(strength, LinearLayout.LayoutParams(-1, dp(12)))
@@ -5180,7 +5204,6 @@ index 0000000..367d6d6
 +        password.doAfterTextChanged { value ->
 +            val level = passwordStrength(value?.toString().orEmpty())
 +            strength.setProgress(level, true)
-+            strength.progressTintList = ColorStateList.valueOf(getColor(STRENGTH_COLORS[level]))
 +            strengthLabel.setText(STRENGTH_LABELS[level])
 +            strengthLabel.setTextColor(getColor(STRENGTH_COLORS[level]))
 +            password.error = null
@@ -5624,7 +5647,7 @@ index 0000000..367d6d6
 +}
 diff --git a/app/src/main/res/drawable/assist_avatar_cat.xml b/app/src/main/res/drawable/assist_avatar_cat.xml
 new file mode 100644
-index 0000000..c3181eb
+index 0000000000000000000000000000000000000000..c3181eb6ee85b42fb76443d01ba7ecd34e10b7a0
 --- /dev/null
 +++ b/app/src/main/res/drawable/assist_avatar_cat.xml
 @@ -0,0 +1,7 @@
@@ -5637,7 +5660,7 @@ index 0000000..c3181eb
 +</vector>
 diff --git a/app/src/main/res/drawable/assist_avatar_fox.xml b/app/src/main/res/drawable/assist_avatar_fox.xml
 new file mode 100644
-index 0000000..092db63
+index 0000000000000000000000000000000000000000..092db631a24a4b484dd29c71be633169174e7eb0
 --- /dev/null
 +++ b/app/src/main/res/drawable/assist_avatar_fox.xml
 @@ -0,0 +1,7 @@
@@ -5650,7 +5673,7 @@ index 0000000..092db63
 +</vector>
 diff --git a/app/src/main/res/drawable/assist_avatar_planet.xml b/app/src/main/res/drawable/assist_avatar_planet.xml
 new file mode 100644
-index 0000000..95cf1d0
+index 0000000000000000000000000000000000000000..95cf1d03c1455ba4f1f72bbd3b7e69c13f83dd79
 --- /dev/null
 +++ b/app/src/main/res/drawable/assist_avatar_planet.xml
 @@ -0,0 +1,7 @@
@@ -5663,7 +5686,7 @@ index 0000000..95cf1d0
 +</vector>
 diff --git a/app/src/main/res/drawable/assist_avatar_robot.xml b/app/src/main/res/drawable/assist_avatar_robot.xml
 new file mode 100644
-index 0000000..a9b9412
+index 0000000000000000000000000000000000000000..a9b94128121321b681550ccdf509a47a64edb178
 --- /dev/null
 +++ b/app/src/main/res/drawable/assist_avatar_robot.xml
 @@ -0,0 +1,7 @@
@@ -5676,7 +5699,7 @@ index 0000000..a9b9412
 +</vector>
 diff --git a/app/src/main/res/values-night/assist_colors.xml b/app/src/main/res/values-night/assist_colors.xml
 new file mode 100644
-index 0000000..2b46770
+index 0000000000000000000000000000000000000000..2b467704f7283b23f5d1aa69edd8324183cc5b23
 --- /dev/null
 +++ b/app/src/main/res/values-night/assist_colors.xml
 @@ -0,0 +1,15 @@
@@ -5697,7 +5720,7 @@ index 0000000..2b46770
 +</resources>
 diff --git a/app/src/main/res/values/assist_colors.xml b/app/src/main/res/values/assist_colors.xml
 new file mode 100644
-index 0000000..6a3d935
+index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac76698180c4ed
 --- /dev/null
 +++ b/app/src/main/res/values/assist_colors.xml
 @@ -0,0 +1,15 @@
@@ -5718,10 +5741,10 @@ index 0000000..6a3d935
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000..c2457f9
+index 0000000000000000000000000000000000000000..38ede3be26028f745ad759492c124775622abff4
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,262 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -5825,6 +5848,7 @@ index 0000000..c2457f9
 +    <string name="assist_local_devices">Dispositivos ADB</string>
 +    <string name="assist_pair_adb">Emparejar por Wi-Fi</string>
 +    <string name="assist_adb_port_unreachable">La aplicación todavía no puede autenticarse con el ADB local.</string>
++    <string name="assist_adb_tools_heading">ADB y conexión local</string>
 +    <string name="assist_local_adb_setup">Configurar ADB de este teléfono</string>
 +    <string name="assist_local_adb_instructions">En Android 11 o posterior, abre Depuración inalámbrica y elige Vincular con código. Responde a la notificación de JolufaSoft Remote con ese código. Al vincular, autorizas a la aplicación a activar y recuperar el modo ADB TCP para recibir asistencia. Android puede exponer ese puerto en la red local y exige autorizar cada clave nueva.</string>
 +    <string name="assist_local_adb_start_pairing">Vincular este teléfono</string>
@@ -5984,7 +6008,7 @@ index 0000000..c2457f9
 +    <string name="care_voice_incoming">Reproduciendo una nota de voz</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
-index 1d88699..2d77dc8 100644
+index 1d88699c463bef82d44bd5fa28efeae3e8ca0a68..2d77dc895949f5a51f03795f8d49345f315c777a 100644
 --- a/app/src/main/res/values/compact_controls_strings.xml
 +++ b/app/src/main/res/values/compact_controls_strings.xml
 @@ -1,6 +1,6 @@
@@ -5996,7 +6020,7 @@ index 1d88699..2d77dc8 100644
      <string name="compact_audio_notice">Audio needs attention. Open more controls.</string>
      <string name="compact_settings_notice">Saved settings are waiting to apply. Open more controls.</string>
 diff --git a/app/src/main/res/values/connection_checkup_strings.xml b/app/src/main/res/values/connection_checkup_strings.xml
-index cdd4ef8..4302697 100644
+index cdd4ef892b45366b906d9722db11845ae218a715..43026973fc0048cf5147e31ea8bdf924da5bcb86 100644
 --- a/app/src/main/res/values/connection_checkup_strings.xml
 +++ b/app/src/main/res/values/connection_checkup_strings.xml
 @@ -1,32 +1,32 @@
@@ -6062,7 +6086,7 @@ index cdd4ef8..4302697 100644
 +    <string name="checkup_action_reconnect">Vuelve a conectar cuando la red esté estable.</string>
  </resources>
 diff --git a/app/src/main/res/values/connection_health_strings.xml b/app/src/main/res/values/connection_health_strings.xml
-index 74b1409..fdb589f 100644
+index 74b1409bbb9ea991d1c8192948cc45f003cc7198..fdb589f92f52135de69fe238c913e31329d0836e 100644
 --- a/app/src/main/res/values/connection_health_strings.xml
 +++ b/app/src/main/res/values/connection_health_strings.xml
 @@ -1,49 +1,49 @@
@@ -6158,7 +6182,7 @@ index 74b1409..fdb589f 100644
 +    <string name="check_result_failed">Primer paso que falló · %1$s</string>
  </resources>
 diff --git a/app/src/main/res/values/release_ui_strings.xml b/app/src/main/res/values/release_ui_strings.xml
-index e1cc815..440c7f2 100644
+index e1cc81551a1ff780d93cdb38ed10bd1aadd1045b..440c7f2dc23175f401893e4d4f10b67d4023d420 100644
 --- a/app/src/main/res/values/release_ui_strings.xml
 +++ b/app/src/main/res/values/release_ui_strings.xml
 @@ -19,7 +19,7 @@
@@ -6187,7 +6211,7 @@ index e1cc815..440c7f2 100644
 \ No newline at end of file
 +</resources>
 diff --git a/app/src/main/res/values/session_strings.xml b/app/src/main/res/values/session_strings.xml
-index 6066a46..eb624d7 100644
+index 6066a4629d0591dac467d09e77d77e8294fc1c3e..eb624d7a87b676155f9497b13b1c2c58fa7c1cb9 100644
 --- a/app/src/main/res/values/session_strings.xml
 +++ b/app/src/main/res/values/session_strings.xml
 @@ -17,7 +17,7 @@
@@ -6201,7 +6225,7 @@ index 6066a46..eb624d7 100644
      <string name="session_stay">Stay</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index efd063d..6ed7ebc 100644
+index efd063dfd051baf402e8f5f6f7fdc708c0c3b7a4..6ed7ebc83b45afcb7cc87adc1cda98740a1da24b 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -1,6 +1,6 @@
@@ -6309,7 +6333,7 @@ index efd063d..6ed7ebc 100644
  </resources>
 diff --git a/app/src/main/res/xml/assist_device_admin.xml b/app/src/main/res/xml/assist_device_admin.xml
 new file mode 100644
-index 0000000..8b4c99b
+index 0000000000000000000000000000000000000000..8b4c99b8e36cd32df809098326aea61963d7ad0e
 --- /dev/null
 +++ b/app/src/main/res/xml/assist_device_admin.xml
 @@ -0,0 +1,4 @@
@@ -6319,7 +6343,7 @@ index 0000000..8b4c99b
 +</device-admin>
 diff --git a/app/src/test/java/com/scrcpy/remote/assist/AssistSshTest.kt b/app/src/test/java/com/scrcpy/remote/assist/AssistSshTest.kt
 new file mode 100644
-index 0000000..139bc6f
+index 0000000000000000000000000000000000000000..139bc6f175d74ed48a29ba16f02ad1ad9a6f3a39
 --- /dev/null
 +++ b/app/src/test/java/com/scrcpy/remote/assist/AssistSshTest.kt
 @@ -0,0 +1,32 @@

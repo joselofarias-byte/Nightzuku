@@ -219,6 +219,23 @@ class Android:
             raise PanelError("El Android asistido no responde por ADB.")
         return result.stdout
 
+    def diagnostics(self):
+        state = self.command("get-state").decode("utf-8", errors="replace").strip()
+        if state != "device":
+            raise PanelError("ADB no confirmó que el teléfono esté disponible.")
+        result = {"adb": True}
+        with contextlib.suppress(PanelError):
+            result["android"] = self.command("shell", "getprop", "ro.build.version.release").decode(
+                "utf-8", errors="replace",
+            ).strip()[:32]
+        with contextlib.suppress(PanelError):
+            battery = self.command("shell", "dumpsys", "battery").decode("utf-8", errors="replace")
+            level = re.search(r"^\s*level:\s*([0-9]{1,3})\s*$", battery, re.MULTILINE)
+            scale = re.search(r"^\s*scale:\s*([0-9]{1,5})\s*$", battery, re.MULTILINE)
+            if level and scale and 0 <= int(level[1]) <= int(scale[1]) and int(scale[1]):
+                result["battery"] = round(int(level[1]) * 100 / int(scale[1]))
+        return result
+
     def screenshot(self):
         with self.lock:
             data = self.command("exec-out", "screencap", "-p")
@@ -343,6 +360,17 @@ class PanelTargets:
     def disconnect_adb(self, serial):
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             subprocess.run([self.adb, "disconnect", serial], capture_output=True, timeout=5)
+
+    def release(self, generation):
+        with self.lock:
+            self.checked_target(generation)
+            if not self.relay:
+                raise PanelError("La conexión ADB directa se gestiona desde la terminal.")
+            self.disconnect()
+
+    def diagnostics(self, generation):
+        with self.lock:
+            return self.checked_target(generation).diagnostics()
 
     def checked_target(self, generation):
         if type(generation) is not int or generation != self.generation:
@@ -480,7 +508,7 @@ class Handler(BaseHTTPRequestHandler):
                 flags += "; Secure"
             self.json_reply(200, {}, f"jremote_session={self.server.session}{flags}")
             return
-        if self.path not in ("/api/input", "/api/device"):
+        if self.path not in ("/api/input", "/api/device", "/api/release", "/api/diagnostics"):
             self.json_reply(404, {"error": "Ruta desconocida."})
             return
         if not self.authorized():
@@ -490,6 +518,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/device":
                 self.server.targets.select(data.get("id"))
                 self.json_reply(200, self.server.targets.status())
+            elif self.path == "/api/release":
+                self.server.targets.release(data.get("generation"))
+                self.json_reply(200, self.server.targets.status())
+            elif self.path == "/api/diagnostics":
+                self.json_reply(200, self.server.targets.diagnostics(data.get("generation")))
             else:
                 self.server.targets.input(data)
                 self.json_reply(200, {"ok": True})

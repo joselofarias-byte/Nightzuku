@@ -7,12 +7,13 @@
 <link rel="stylesheet" href="/panel.css">
 <script defer src="/panel.js"></script>
 <body>
+<a class="skip-link" href="#main">Ir al contenido</a>
 <header class="mast">
   <a class="wordmark" href="/" aria-label="JolufaSoft Remote, inicio">JolufaSoft <strong>Remote</strong></a>
   <span class="sub">Control web</span>
 </header>
 
-<main>
+<main id="main" tabindex="-1">
   <section class="login" id="login">
     <h1>Acceso al control remoto</h1>
     <form id="login-form">
@@ -29,16 +30,23 @@
         <div><h1 id="device">Teléfonos</h1><p class="hint" id="presence" hidden></p></div>
         <span class="status" id="status" role="status">Conectando…</span>
       </div>
-      <div class="screen" id="screen" tabindex="0" aria-label="Pantalla Android. Las flechas envían el mando a Android. Tab vuelve a los controles.">
+      <div class="screen" id="screen" tabindex="-1" role="region" aria-label="Pantalla del teléfono" aria-describedby="screen-help">
         <img id="frame" alt="Pantalla del Android asistido" draggable="false" hidden>
         <p id="screen-message">Cargando pantalla…</p>
+      </div>
+      <div class="screen-actions">
+        <button id="capture-remote" type="button" aria-pressed="false" disabled>Usar mando en Android</button>
+        <p id="screen-help" class="hint">El mando navega por el panel.</p>
       </div>
     </div>
     <aside class="controls" aria-label="Controles del teléfono">
       <form id="picker" hidden>
         <label for="phone">Teléfono</label>
         <select id="phone"></select>
-        <button type="submit" id="connect" class="primary">Conectar</button>
+        <div class="utility">
+          <button type="submit" id="connect" class="primary">Conectar</button>
+          <button type="button" id="release" disabled>Desconectar</button>
+        </div>
         <p class="hint" id="directory" role="status"></p>
       </form>
       <h2>Navegación</h2>
@@ -59,7 +67,11 @@
         <button data-key="wake">Activar pantalla</button>
         <button id="refresh">Actualizar vista</button>
       </div>
-      <p class="hint">Tocá o arrastrá sobre la pantalla. Enfocala para enviar las flechas y Enter directamente a Android.</p>
+      <section class="diagnostics" aria-labelledby="diagnostics-title">
+        <h2 id="diagnostics-title">Conexión</h2>
+        <button type="button" id="diagnose" disabled>Comprobar ADB</button>
+        <p class="hint" id="diagnosis" role="status"></p>
+      </section>
       <p class="feedback" id="control-feedback" role="status"></p>
     </aside>
   </section>

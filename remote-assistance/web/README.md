@@ -1,6 +1,6 @@
 # JolufaSoft Remote · Control web
 
-Panel en español para controlar un Android autorizado desde un navegador en la computadora o el TV Box. Muestra capturas actualizadas, acepta toques y deslizamientos y ofrece teclas Atrás, Inicio, Recientes, Activar pantalla y mando direccional. Para usar las flechas como teclas de Android, enfoca la imagen. Tab devuelve el foco al panel.
+Panel en español para controlar un Android autorizado desde un navegador en la computadora o el TV Box. Muestra capturas actualizadas, acepta toques y deslizamientos y ofrece teclas Atrás, Inicio, Recientes, Activar pantalla y mando direccional. Pulsa **Usar mando en Android** para enviar las flechas y Aceptar al teléfono. **Atrás**, **Esc** o mantener pulsado **Aceptar** durante un segundo devuelve el mando al panel. El botón **Atrás** de la sección Navegación sigue enviando Atrás a Android.
 
 ## Primera prueba con un solo Android
 
@@ -23,7 +23,7 @@ python3 -m venv .venv
 .venv/bin/python server.py --relay remoto.jolufasoft.com
 ```
 
-El programa pide la contraseña del operador en la terminal. Puedes indicar `--operator usuario` y `--device nombre-o-id`. El navegador muestra los teléfonos autorizados con su estado. Elige uno y pulsa **Conectar**. El panel muestra la versión y la última señal cuando el relay las reporta. El cambio de teléfono cierra el túnel anterior y descarta los controles iniciados sobre la vista anterior. El panel reutiliza HTTPS, el túnel autenticado y el pin de huella SSH del relay. ADB se conecta a un puerto local asignado al seleccionar. Las pestañas de una misma ejecución comparten el teléfono activo.
+El programa pide la contraseña del operador en la terminal. Puedes indicar `--operator usuario` y `--device nombre-o-id`. El navegador muestra los teléfonos autorizados con su estado. Elige uno y pulsa **Conectar**. El panel muestra la versión y la última señal cuando el relay las reporta. El cambio de teléfono cierra el túnel anterior y descarta los controles iniciados sobre la vista anterior. El panel reutiliza HTTPS, el túnel autenticado y el pin de huella SSH del relay. ADB se conecta a un puerto local asignado al seleccionar. Las pestañas de una misma ejecución comparten el teléfono activo. **Desconectar** libera el túnel y vuelve al selector. **Comprobar ADB** consulta el estado de ADB, la versión de Android y la batería si el equipo las devuelve.
 
 ## Acceso desde un TV Box
 

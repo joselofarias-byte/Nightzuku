@@ -22,6 +22,8 @@ body { margin: 0; min-width: 300px; background: var(--back); color: var(--text);
 .wordmark { color: var(--text); text-decoration: none; font-size: clamp(17px, 3vw, 22px); letter-spacing: -.025em; white-space: nowrap; }
 .wordmark strong { color: var(--accent); font-weight: 650; }
 .sub { color: var(--muted); font-size: .9rem; text-align: right; }
+.skip-link { position: fixed; top: 10px; left: 16px; z-index: 2; padding: 10px 14px; color: var(--on-accent); background: var(--accent); border-radius: 8px; }
+.skip-link:not(:focus) { clip-path: inset(50%); }
 main { max-width: 1460px; margin: auto; padding: clamp(14px, 3vw, 36px); }
 h1, h2, p { margin: 0; }
 h1 { font-size: clamp(1.16rem, 2.6vw, 1.65rem); letter-spacing: -.025em; }
@@ -58,10 +60,14 @@ select { width: 100%; min-height: 52px; padding: 10px; background: var(--back); 
 .status[data-state="error"] { color: var(--error); }
 .screen {
   position: relative; display: grid; place-items: center; min-height: 280px; height: clamp(280px, 61vh, 780px);
-  background: var(--display); border-radius: 0 0 13px 13px; overflow: hidden; margin: 0;
+  background: var(--display); overflow: hidden; margin: 0;
 }
 .screen img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; object-fit: contain; }
 .screen p { color: var(--muted); padding: 24px; text-align: center; }
+.screen-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 18px; }
+.screen-actions button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.diagnostics { border-top: 1px solid var(--line); padding-top: 14px; display: grid; gap: 8px; }
+.diagnostics p:empty { display: none; }
 .controls { padding: 18px; display: grid; gap: 14px; }
 .system-controls, .utility { display: grid; gap: 8px; }
 .system-controls { grid-template-columns: repeat(3, minmax(0, 1fr)); }

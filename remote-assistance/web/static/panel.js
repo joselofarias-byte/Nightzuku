@@ -19,6 +19,24 @@ let directoryTimer = null;
 const phone = $("phone");
 const picker = $("picker");
 const connect = $("connect");
+const release = $("release");
+const capture = $("capture-remote");
+const diagnose = $("diagnose");
+let remoteKeys = false;
+let acceptHold = null;
+let checking = false;
+
+function setRemoteKeys(value, restoreFocus = false) {
+  clearTimeout(acceptHold);
+  acceptHold = null;
+  remoteKeys = value;
+  capture.setAttribute("aria-pressed", String(value));
+  $("screen-help").textContent = value
+    ? "Flechas y Aceptar controlan Android. Atrás, Esc o mantener Aceptar devuelve el mando al panel."
+    : "El mando navega por el panel.";
+  if (value) screen.focus();
+  else if (restoreFocus && !capture.disabled) capture.focus();
+}
 const controls = [...document.querySelectorAll("[data-key]")];
 const presenceLabels = {
   ready: "Listo", connecting: "Conectando", adb: "Falta autorización ADB",
@@ -47,6 +65,7 @@ async function request(path, payload) {
 
 function showLogin(message) {
   active = false;
+  setRemoteKeys(false);
   clearTimeout(timer);
   clearTimeout(directoryTimer);
   workspace.hidden = true;
@@ -67,13 +86,18 @@ function clearScreen(message) {
 
 function updateControls() {
   for (const button of controls) button.disabled = !selected || switching;
-  screen.tabIndex = selected && !switching ? 0 : -1;
+  capture.disabled = !selected || switching;
+  release.disabled = !selected || switching;
+  diagnose.disabled = !selected || switching;
+  if (capture.disabled) setRemoteKeys(false);
   connect.disabled = switching || !phone.value;
 }
 
 function applyStatus(data) {
   if (data.generation < generation) return;
   if (data.generation !== generation || selected !== data.selected) {
+    setRemoteKeys(false, document.activeElement === screen && data.selected);
+    $("diagnosis").textContent = "";
     clearScreen(data.selected ? "Cargando pantalla…" : "Selecciona un teléfono para iniciar el control.");
     status(data.selected ? "Conectando…" : "Sin sesión", "");
   }
@@ -118,7 +142,7 @@ async function refreshStatus(initial = false) {
       active = true;
     }
     applyStatus(data);
-    if (initial) (data.relay ? phone : screen).focus();
+    if (initial) (data.relay ? phone : capture).focus();
     pull();
   } catch (error) {
     if (initial || error.status === 401) showLogin(initial ? "" : error.message);
@@ -151,10 +175,70 @@ picker.addEventListener("submit", async (event) => {
     switching = false;
     updateControls();
     if (active) {
-      if (selected) screen.focus();
+      if (selected) capture.focus();
       else connect.focus();
     }
     pull();
+  }
+});
+
+capture.addEventListener("click", () => setRemoteKeys(!remoteKeys, true));
+capture.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.repeat) event.preventDefault();
+});
+screen.addEventListener("blur", () => {
+  if (remoteKeys) setRemoteKeys(false);
+});
+
+release.addEventListener("click", async () => {
+  if (switching || !selected) return;
+  switching = true;
+  updateControls();
+  try {
+    const response = await request("/api/release", { generation });
+    applyStatus(await response.json());
+    feedback.textContent = "";
+  } catch (error) {
+    if (error.status === 401) showLogin(error.message);
+    else {
+      feedback.dataset.state = "";
+      feedback.textContent = error.message;
+      await refreshStatus();
+    }
+  } finally {
+    switching = false;
+    updateControls();
+    if (active) {
+      if (selected) release.focus();
+      else phone.focus();
+      pull();
+    }
+  }
+});
+
+diagnose.addEventListener("click", async () => {
+  if (!selected || switching || checking) return;
+  const revision = generation;
+  checking = true;
+  const report = $("diagnosis");
+  diagnose.setAttribute("aria-busy", "true");
+  report.textContent = "Comprobando…";
+  try {
+    const response = await request("/api/diagnostics", { generation: revision });
+    const result = await response.json();
+    if (revision !== generation || switching) return;
+    const details = ["ADB autorizado"];
+    if (result.android) details.push("Android " + result.android);
+    if (Number.isInteger(result.battery)) details.push("Batería " + result.battery + " %");
+    report.textContent = details.join(" · ");
+  } catch (error) {
+    if (revision === generation && !switching) report.textContent = error.message;
+    if (error.status === 401) showLogin(error.message);
+    else if (error.status === 409) await refreshStatus();
+  } finally {
+    checking = false;
+    diagnose.removeAttribute("aria-busy");
+    updateControls();
   }
 });
 
@@ -272,13 +356,36 @@ document.querySelectorAll("[data-key]").forEach((button) => {
   button.addEventListener("click", () => send({ kind: "key", key: button.dataset.key }));
 });
 
-const AndroidKey = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "enter", Escape: "back", Backspace: "back" };
+const AndroidKey = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 screen.addEventListener("keydown", (event) => {
+  if (!remoteKeys) return;
+  if (["Escape", "Backspace", "BrowserBack", "GoBack"].includes(event.key) || event.keyCode === 4) {
+    event.preventDefault();
+    event.stopPropagation();
+    setRemoteKeys(false, true);
+    return;
+  }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    event.stopPropagation();
+    if (acceptHold === null && !event.repeat) {
+      acceptHold = setTimeout(() => setRemoteKeys(false, true), 950);
+    }
+    return;
+  }
   const key = AndroidKey[event.key];
   if (!key) return;
   event.preventDefault();
   event.stopPropagation();
   send({ kind: "key", key });
+});
+
+screen.addEventListener("keyup", (event) => {
+  if (!remoteKeys || event.key !== "Enter" || acceptHold === null) return;
+  event.preventDefault();
+  clearTimeout(acceptHold);
+  acceptHold = null;
+  send({ kind: "key", key: "enter" });
 });
 
 document.addEventListener("keydown", (event) => {
