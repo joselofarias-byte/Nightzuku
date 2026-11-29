@@ -4524,7 +4524,7 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..f8f87179a04f4d76797a8a9d0aebc8db6fccbf92
+index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322baabb6517
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 @@ -0,0 +1,1353 @@
@@ -4792,7 +4792,7 @@ index 0000000000000000000000000000000000000000..f8f87179a04f4d76797a8a9d0aebc8db
 +                if (!authenticated && LocalAdb.managed(this@RemoteAssistActivity)) {
 +                    dialog.setNeutralButton(R.string.assist_local_adb_retry) { _, _ ->
 +                        runNetwork {
-+                            val ready = LocalAdb.ready(this, preferences.profile(AssistRole.DEVICE).adbPort, restore = true)
++                            val ready = LocalAdb.ready(this@RemoteAssistActivity, preferences.profile(AssistRole.DEVICE).adbPort, restore = true)
 +                            message(if (ready) R.string.assist_local_adb_authenticated else R.string.assist_adb_port_unreachable)
 +                        }
 +                    }
