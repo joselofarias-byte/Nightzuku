@@ -1,4 +1,4 @@
-# JolufaSoft Remote 0.9.3-beta
+# JolufaSoft Remote 0.9.4-beta
 
 Instala el APK en ambos teléfonos y selecciona el mismo servidor en los dos. Cada teléfono asistido se registra una vez con usuario, contraseña y un nombre. En el operador, inicia sesión una vez y elige el teléfono de la lista. La aplicación registra automáticamente sus claves SSH y obtiene la huella del servidor mediante HTTPS. Las contraseñas se usan al iniciar sesión. El operador conserva un token y el teléfono asistido conserva su identidad SSH en el almacenamiento privado de la app.
 
@@ -43,7 +43,7 @@ En cada teléfono, **Menú ⋮ → Bloqueo de la aplicación** permite configura
 
 ## Teléfonos
 
-- **Recibir asistencia** usa `remote-device-01` y su contraseña. Al iniciar sesión, ponle un nombre al teléfono y habilita la disponibilidad. Se mantiene mientras el servidor elegido y el ADB local autorizado estén disponibles. Configura ADB en el propio teléfono asistido desde **Configurar ADB de este teléfono**. La notificación muestra **Disponible** con el nombre configurado en **Nombre visible del operador**. El valor inicial es **José Luis**. Puedes cambiarlo o dejarlo vacío. Para desactivar la asistencia, abre la aplicación y usa **Desactivar asistencia**.
+- **Recibir asistencia** usa `remote-device-01` y su contraseña. Al iniciar sesión, ponle un nombre al teléfono y habilita la disponibilidad. Se mantiene mientras el servidor elegido y el ADB local autorizado estén disponibles. Configura ADB en el propio teléfono asistido desde **Configurar ADB de este teléfono**. La notificación indica cuando el teléfono está disponible. Para desactivar la asistencia, abre la aplicación y usa **Desactivar asistencia**.
 - **Dar asistencia** usa `remote-operator-01` y su contraseña. Pulsa **Teléfonos** y elige el equipo. Acepta una vez en el equipo asistido la autorización ADB del cliente si Android la pide. Los teléfonos registrados aparecen en la lista aunque estén apagados o la disponibilidad esté desactivada.
 
 La ayuda breve sobre el uso y los servidores se abre desde **Menú ⋮ → Ayuda**.
@@ -71,3 +71,15 @@ La app se autentica con una identidad propia, activa ADB TCP para el relay y com
 Mientras la asistencia esté activada, la app intenta restablecer la conexión. Si Android desactiva por completo la depuración inalámbrica y ADB TCP deja de responder, activa Depuración inalámbrica nuevamente desde Ajustes. Este cambio del cliente utiliza el mismo relay que la 1.6.3.
 
 El flujo de vinculación, el controlador de transporte y la política de recuperación adaptan código de Nightzuku, licencia Apache 2.0, del [commit 14c7e33](https://github.com/joselofarias-byte/Nightzuku/commit/14c7e3347c60cf99bc1b616dcaf21e372ad7e019).
+
+## Aplicaciones en el teléfono asistido
+
+Abre **Aplicaciones** en la sesión de control y usa el menú de cada paquete. Puedes forzar la detención, congelar, descongelar, suspender, quitar la suspensión y abrir la confirmación de desinstalación de Android. Las acciones directas se limitan a paquetes de terceros del usuario activo y a una sesión ADB autorizada. El listado incluye paquetes de terceros sin icono de inicio. Puedes abrir también un gestor externo instalado en el teléfono y manejarlo desde la sesión.
+
+## Avisos entre teléfonos
+
+Actualiza `/etc/jremote-login/relay-login.py` con el archivo de esta versión y reinicia `jremote-login.service`. En los dos teléfonos, abre **Avisos entre teléfonos** en el menú de inicio y usa el mismo servidor y código privado generado por la app. En el origen elige SMS o llamadas y configura los filtros. En el destino habilita la recepción. La configuración está apagada al instalar. Mientras esté activa, Android muestra una notificación permanente. Sustituye el código en el origen y comparte el nuevo únicamente con el destino autorizado para revocar el anterior.
+
+Para SMS concede el permiso de recepción si el instalador lo permite. Puedes habilitar el acceso a notificaciones de Android como alternativa para los mensajes que la app de SMS publica con contenido compatible. Para llamadas concede el rol de identificación de llamadas y, si quieres incluir los contactos, habilita el permiso de contactos. La vista previa de SMS es opcional.
+
+Los eventos se cifran con AES-GCM y el relay conserva el contenido cifrado en memoria por hasta tres minutos. La recepción consulta el relay cada cinco segundos mientras está en marcha. Si el teléfono de origen pierde la conexión al llegar un evento, es posible que el aviso no se entregue.

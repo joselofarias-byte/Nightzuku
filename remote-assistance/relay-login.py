@@ -62,6 +62,7 @@ class Relay:
             for record in self.state[collection].values():
                 record.setdefault("account", role)
         self.failures = {}
+        self.alerts = {}
         self.commit()
 
     def commit(self):
@@ -167,6 +168,39 @@ class Relay:
             }
         self.commit()
         return 200, {"permissions": grants} if unified else grants[roles[0]]
+
+    def alert(self, path, token, data):
+        # The capability is independent of login and ADB. It is derived from the
+        # device pairing secret with a different label than the encryption key.
+        if not re.fullmatch(r"Bearer [a-f0-9]{64}", token):
+            return 403, {}
+        channel = hashlib.sha256(token[7:].encode()).digest()
+        now = time.monotonic()
+        for key in list(self.alerts):
+            records = self.alerts[key]
+            for event_id in list(records):
+                if records[event_id][0] <= now:
+                    del records[event_id]
+            if not records:
+                del self.alerts[key]
+        if path == "/alerts/poll":
+            return 200, {"events": [
+                {"id": event_id, "box": box}
+                for event_id, (_, box) in self.alerts.get(channel, {}).items()
+            ]}
+        event_id = data.get("id", "")
+        box = data.get("box", "")
+        if not isinstance(event_id, str) or not re.fullmatch(r"[a-f0-9]{32}", event_id):
+            return 400, {}
+        if not isinstance(box, str) or not re.fullmatch(r"[A-Za-z0-9_=-]{40,3500}", box):
+            return 400, {}
+        if channel not in self.alerts and len(self.alerts) >= 256:
+            return 429, {}
+        records = self.alerts.setdefault(channel, {})
+        if len(records) >= 16 and event_id not in records:
+            return 429, {}
+        records.setdefault(event_id, (now + 180, box))
+        return 200, {}
 
     def authenticated(self, path, token, data):
         if not token.startswith("Bearer "):
@@ -280,6 +314,8 @@ class Handler(BaseHTTPRequestHandler):
                     with self.server.state_lock:
                         if path == "/login":
                             status, payload = self.server.relay.login(data)
+                        elif path in ("/alerts/publish", "/alerts/poll"):
+                            status, payload = self.server.relay.alert(path, self.headers.get("Authorization", ""), data)
                         elif path in (
                             "/devices", "/devices/name", "/connect", "/accounts", "/accounts/create",
                             "/accounts/password", "/accounts/status", "/accounts/name", "/accounts/both"
