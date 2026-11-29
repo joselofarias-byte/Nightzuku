@@ -6573,6 +6573,43 @@ index 0000000000000000000000000000000000000000..8b4c99b8e36cd32df809098326aea619
 +<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
 +    <uses-policies />
 +</device-admin>
+diff --git a/app/src/test/java/com/scrcpy/remote/DeadlineCallTest.kt b/app/src/test/java/com/scrcpy/remote/DeadlineCallTest.kt
+index b35a6bf935e1560320c0745cdee859fb72c3f158..974af0108afb9184f034c58ba3fd15a9bff9d940 100644
+--- a/app/src/test/java/com/scrcpy/remote/DeadlineCallTest.kt
++++ b/app/src/test/java/com/scrcpy/remote/DeadlineCallTest.kt
+@@ -81,7 +81,7 @@ class DeadlineCallTest {
+         val entered = CountDownLatch(1)
+         val release = CountDownLatch(1)
+         val producer = AtomicReference<Thread>()
+-        val producerInterrupted = AtomicBoolean()
++        val producerInterrupted = CountDownLatch(1)
+         val callerFailure = AtomicReference<Throwable>()
+         val disposed = AtomicReference<Any>()
+         val disposalCount = AtomicInteger()
+@@ -99,7 +99,7 @@ class DeadlineCallTest {
+                             release.await()
+                             break
+                         } catch (_: InterruptedException) {
+-                            producerInterrupted.set(true)
++                            producerInterrupted.countDown()
+                         }
+                     }
+                     late
+@@ -116,13 +116,13 @@ class DeadlineCallTest {
+             assertFalse("Interrupted caller stayed blocked", caller.isAlive)
+             assertTrue(callerFailure.get().toString(), callerFailure.get() is InterruptedException)
+ 
++            assertTrue("Cancellation never interrupted the producer", producerInterrupted.await(20, TimeUnit.SECONDS))
+             release.countDown()
+             val worker = checkNotNull(producer.get())
+             worker.join(20_000)
+             assertFalse("Released producer stayed blocked", worker.isAlive)
+             assertSame("Late stream was leaked", late, disposed.get())
+             assertEquals(1, disposalCount.get())
+-            assertTrue("Cancellation never interrupted the producer", producerInterrupted.get())
+         } finally {
+             release.countDown()
+             caller.interrupt()
 diff --git a/app/src/test/java/com/scrcpy/remote/assist/AssistSshTest.kt b/app/src/test/java/com/scrcpy/remote/assist/AssistSshTest.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..139bc6f175d74ed48a29ba16f02ad1ad9a6f3a39
