@@ -1,4 +1,4 @@
-# JolufaSoft Remote 1.6.3
+# JolufaSoft Remote 1.6.4
 
 Instala el APK en ambos teléfonos y selecciona el mismo servidor en los dos. Cada teléfono asistido se registra una vez con usuario, contraseña y un nombre. En el operador, inicia sesión una vez y elige el teléfono de la lista. La aplicación registra automáticamente sus claves SSH y obtiene la huella del servidor mediante HTTPS. Las contraseñas se usan al iniciar sesión. El operador conserva un token y el teléfono asistido conserva su identidad SSH en el almacenamiento privado de la app.
 
@@ -43,7 +43,7 @@ En cada teléfono, **Menú ⋮ → Bloqueo de la aplicación** permite configura
 
 ## Teléfonos
 
-- **Recibir asistencia** usa `remote-device-01` y su contraseña. Al iniciar sesión, ponle un nombre al teléfono y habilita la disponibilidad. Se mantiene mientras el servidor elegido y el ADB local autorizado estén disponibles. La puesta en marcha del ADB en el teléfono asistido sigue dependiendo de un componente externo como Nightzuku. La notificación muestra **Disponible** con el nombre configurado en **Nombre visible del operador**. El valor inicial es **José Luis**. Puedes cambiarlo o dejarlo vacío. Para desactivar la asistencia, abre la aplicación y usa **Desactivar asistencia**.
+- **Recibir asistencia** usa `remote-device-01` y su contraseña. Al iniciar sesión, ponle un nombre al teléfono y habilita la disponibilidad. Se mantiene mientras el servidor elegido y el ADB local autorizado estén disponibles. Configura ADB en el propio teléfono asistido desde **Configurar ADB de este teléfono**. La notificación muestra **Disponible** con el nombre configurado en **Nombre visible del operador**. El valor inicial es **José Luis**. Puedes cambiarlo o dejarlo vacío. Para desactivar la asistencia, abre la aplicación y usa **Desactivar asistencia**.
 - **Dar asistencia** usa `remote-operator-01` y su contraseña. Pulsa **Teléfonos** y elige el equipo. Acepta una vez en el equipo asistido la autorización ADB del cliente si Android la pide. Los teléfonos registrados aparecen en la lista aunque estén apagados o la disponibilidad esté desactivada.
 
 La ayuda breve sobre el uso y los servidores se abre desde **Menú ⋮ → Ayuda**.
@@ -58,6 +58,16 @@ Para preconfigurar un dominio principal distinto antes de compilar, define `ORG_
 
 ## Inicio de sesión y modos de asistencia
 
-Desde el inicio puedes abrir Dispositivos ADB, emparejar por Wi-Fi y comprobar el puerto ADB local. Inicia sesión una vez. Si tu cuenta tiene permiso para ambos modos, puedes cambiar entre dar y recibir asistencia desde el inicio. Al pasar a Dar asistencia se desactiva la disponibilidad de este teléfono.
+Desde el inicio puedes abrir Dispositivos ADB, emparejar otros dispositivos por Wi-Fi y configurar ADB en el propio teléfono. Inicia sesión una vez. Si tu cuenta tiene permiso para ambos modos, puedes cambiar entre dar y recibir asistencia desde el inicio. Al pasar a Dar asistencia se desactiva la disponibilidad de este teléfono.
 
 El administrador puede asignar ambos modos al crear una cuenta o habilitarlos para una cuenta existente desde sus opciones. Para aplicar el cambio a una sesión abierta, cierra la sesión de esa cuenta y vuelve a iniciarla. Actualiza el relay a la versión de esta rama para habilitar ambos modos. Los relays anteriores siguen admitiendo un modo por cuenta.
+
+## ADB integrado en el teléfono asistido
+
+En Android 11 o posterior, abre **Configurar ADB de este teléfono** y toca **Vincular este teléfono**. En **Opciones de desarrollador → Depuración inalámbrica → Vincular con código**, responde a la notificación de JolufaSoft Remote con el código de seis dígitos. Si el aviso no detecta el puerto, usa **Ingresar puerto y código** con el cuadro de Android abierto en pantalla dividida.
+
+La app se autentica con una identidad propia, activa ADB TCP para el relay y comprueba que puede autenticarse en el puerto local. La activación se autoriza al vincular y Android puede hacer que el puerto también escuche en la red local. El operador se autentica con su propia clave. Acepta en el teléfono asistido la solicitud de Android si aparece.
+
+Mientras la asistencia esté activada, la app intenta restablecer la conexión. Si Android desactiva por completo la depuración inalámbrica y ADB TCP deja de responder, activa Depuración inalámbrica nuevamente desde Ajustes. Este cambio del cliente utiliza el mismo relay que la 1.6.3.
+
+El flujo de vinculación, el controlador de transporte y la política de recuperación adaptan código de Nightzuku, licencia Apache 2.0, del [commit 14c7e33](https://github.com/joselofarias-byte/Nightzuku/commit/14c7e3347c60cf99bc1b616dcaf21e372ad7e019).

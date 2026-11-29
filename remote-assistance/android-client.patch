@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392..da55416 100644
+index 6a5a392..f6e07e9 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,8 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -21,8 +21,8 @@ index 6a5a392..da55416 100644
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 12
-+        versionName = "1.6.3"
++        versionCode = 13
++        versionName = "1.6.4"
 +        buildConfigField("String", "ASSIST_DEFAULT_SERVER", buildConfigString(assistDefaultServer.get()))
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          buildConfigField("String", "PUBLISHER_NAME", buildConfigString(publisherName))
@@ -92,7 +92,7 @@ index 9bfb72f..a970d47 100644
  
      @Test fun restartingUpdatesTheSameNotificationInsteadOfStackingThem() {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9..571daaa 100644
+index 21f85d9..dffb0e0 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,8 @@
@@ -154,12 +154,17 @@ index 21f85d9..571daaa 100644
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
            screen drops because the button press already went to the device. Predictive back hands
-@@ -92,6 +76,17 @@
+@@ -92,6 +76,22 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
 +        <service
 +            android:name=".assist.AvailabilityService"
++            android:exported="false"
++            android:foregroundServiceType="connectedDevice" />
++
++        <service
++            android:name=".assist.LocalAdbPairingService"
 +            android:exported="false"
 +            android:foregroundServiceType="connectedDevice" />
 +
@@ -463,10 +468,10 @@ index 0000000..d5e1e30
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
 new file mode 100644
-index 0000000..f79c20a
+index 0000000..3977f4e
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,174 @@
 +package com.scrcpy.remote.assist
 +
 +import android.app.Notification
@@ -526,7 +531,7 @@ index 0000000..f79c20a
 +    private suspend fun keepAvailable(profile: AssistProfile) {
 +        var retryDelay = 2_000L
 +        while (canNotify(this)) {
-+            if (!AssistSsh.adbAvailable(profile.adbPort)) {
++            if (!LocalAdb.ready(this, profile.adbPort, restore = android.os.Build.VERSION.SDK_INT >= 30)) {
 +                publish(R.string.assist_wait_adb)
 +                delay(5_000)
 +                continue
@@ -545,7 +550,9 @@ index 0000000..f79c20a
 +                session.setPortForwardingR(LOOPBACK, profile.relayPort, LOOPBACK, profile.adbPort)
 +                retryDelay = 2_000L
 +                publish(R.string.assist_available)
-+                while (session.isConnected && canNotify(this)) delay(2_000)
++                while (session.isConnected && canNotify(this) && AssistSsh.adbAvailable(profile.adbPort)) {
++                    delay(2_000)
++                }
 +            } catch (failure: JSchException) {
 +                currentCoroutineContext().ensureActive()
 +                publish(sshError(failure))
@@ -637,6 +644,297 @@ index 0000000..f79c20a
 +        "remote port forwarding" in message ->
 +            R.string.assist_forward_error
 +        else -> R.string.assist_ssh_error
++    }
++}
+diff --git a/app/src/main/java/com/scrcpy/remote/assist/LocalAdb.kt b/app/src/main/java/com/scrcpy/remote/assist/LocalAdb.kt
+new file mode 100644
+index 0000000..4e33c1f
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/assist/LocalAdb.kt
+@@ -0,0 +1,101 @@
++// Adapted from Nightzuku's AdbTcpController and NightDog recovery policy.
++// Source: joselofarias-byte/Nightzuku at 14c7e3347c60cf99bc1b616dcaf21e372ad7e019.
++// SPDX-License-Identifier: Apache-2.0
++package com.scrcpy.remote.assist
++
++import android.content.Context
++import com.scrcpy.remote.adb.AdbDeviceConnection
++import com.scrcpy.remote.adb.DeadlineCall
++import java.io.IOException
++import java.util.concurrent.TimeUnit
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.runInterruptible
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++
++internal object LocalAdb {
++    private val transportLock = Mutex()
++
++    fun managed(context: Context): Boolean =
++        context.getSharedPreferences("remote_assistance", Context.MODE_PRIVATE)
++            .getBoolean("manageLocalAdb", false)
++
++    suspend fun pair(context: Context, port: Int, code: String): Boolean = transportLock.withLock {
++        require(port in 1..65535 && code.length == 6 && code.all { it in '0'..'9' })
++        val paired = runInterruptible(Dispatchers.IO) {
++            withClient(context) { it.pair(LOOPBACK, port, code) }
++        }
++        if (!paired) return@withLock false
++        context.getSharedPreferences("remote_assistance", Context.MODE_PRIVATE)
++            .edit().putBoolean("manageLocalAdb", true).apply()
++        true
++    }
++
++    suspend fun ready(context: Context, port: Int, restore: Boolean): Boolean = transportLock.withLock {
++        readyLocked(context, port, restore)
++    }
++
++    private suspend fun readyLocked(context: Context, port: Int, restore: Boolean): Boolean {
++        if (authenticated(context, port)) return true
++        if (!restore || !managed(context)) return false
++
++        // Android must still provide an authorized wireless-debugging endpoint.
++        // A daemon restart normally closes the transport before it replies.
++        val sent = runInterruptible(Dispatchers.IO) {
++            withClient(context) { client ->
++                if (!client.connectTls(context, DISCOVERY_TIMEOUT_MS)) return@withClient false
++                try {
++                    DeadlineCall.within(
++                        timeoutMillis = RESTART_TIMEOUT_MS,
++                        name = "local-adb-restart",
++                        message = "The local ADB daemon restarted",
++                        dispose = { _: Unit -> },
++                    ) { client.openStream("tcpip:$port").use { } }
++                } catch (_: IOException) {
++                    // Confirm the restart with a fresh authenticated connection below.
++                }
++                true
++            }
++        }
++        if (!sent) return false
++        repeat(VERIFY_ATTEMPTS) {
++            delay(VERIFY_INTERVAL_MS)
++            if (authenticated(context, port)) return true
++        }
++        return false
++    }
++
++    private suspend fun authenticated(context: Context, port: Int): Boolean {
++        if (!runInterruptible(Dispatchers.IO) { AssistSsh.adbAvailable(port) }) return false
++        return runInterruptible(Dispatchers.IO) {
++            withClient(context) { it.connect(LOOPBACK, port) }
++        }
++    }
++
++    private inline fun withClient(context: Context, action: (AdbDeviceConnection) -> Boolean): Boolean {
++        val client = AdbDeviceConnection.create(context).apply {
++            setTimeout(3, TimeUnit.SECONDS)
++            setThrowOnUnauthorised(true)
++        }
++        return try {
++            action(client)
++        } catch (error: CancellationException) {
++            throw error
++        } catch (_: Exception) {
++            false
++        } finally {
++            try {
++                client.disconnect()
++            } catch (_: IOException) {
++                // There may be no transport after an adbd restart.
++            }
++        }
++    }
++
++    private const val VERIFY_ATTEMPTS = 8
++    private const val VERIFY_INTERVAL_MS = 1_000L
++    private const val DISCOVERY_TIMEOUT_MS = 4_000L
++    private const val RESTART_TIMEOUT_MS = 3_000L
++}
+diff --git a/app/src/main/java/com/scrcpy/remote/assist/LocalAdbPairingService.kt b/app/src/main/java/com/scrcpy/remote/assist/LocalAdbPairingService.kt
+new file mode 100644
+index 0000000..5dc24f7
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/assist/LocalAdbPairingService.kt
+@@ -0,0 +1,178 @@
++// Pairing notification adapted from Nightzuku's AdbPairingService.
++// Source: joselofarias-byte/Nightzuku at 14c7e3347c60cf99bc1b616dcaf21e372ad7e019.
++// SPDX-License-Identifier: Apache-2.0
++package com.scrcpy.remote.assist
++
++import android.app.Notification
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.app.RemoteInput
++import android.app.Service
++import android.content.Intent
++import android.content.pm.ServiceInfo
++import android.os.Build
++import android.os.Handler
++import android.os.IBinder
++import android.os.Looper
++import androidx.core.app.ServiceCompat
++import androidx.core.content.ContextCompat
++import com.scrcpy.remote.R
++import com.scrcpy.remote.ui.RemoteAssistActivity
++import io.github.muntashirakon.adb.android.AdbMdns
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withTimeoutOrNull
++
++class LocalAdbPairingService : Service() {
++    private val notifications by lazy { getSystemService(NotificationManager::class.java) }
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++    private val handler = Handler(Looper.getMainLooper())
++    private var discovery: AdbMdns? = null
++    private var pairingPort: Int? = null
++    private var expiry: Job? = null
++    private var pairing: Job? = null
++
++    override fun onBind(intent: Intent?): IBinder? = null
++
++    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        when (intent?.action) {
++            STOP -> stopSelf()
++            REPLY -> {
++                val port = pairingPort
++                val code = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(CODE)?.toString()?.trim()
++                if (pairing?.isActive != true && port != null && code != null) {
++                    if (code.length == 6 && code.all { it in '0'..'9' }) {
++                        beginPairing(port, code)
++                    } else {
++                        notify(R.string.assist_local_adb_bad_code, reply = true)
++                    }
++                }
++            }
++            START -> if (discovery == null && pairing?.isActive != true) startDiscovery()
++            else -> stopSelf()
++        }
++        return START_NOT_STICKY
++    }
++
++    private fun startDiscovery() {
++        if (Build.VERSION.SDK_INT < 30) {
++            stopSelf()
++            return
++        }
++        notifications.createNotificationChannel(NotificationChannel(
++            CHANNEL, getString(R.string.assist_local_adb_setup), NotificationManager.IMPORTANCE_HIGH,
++        ))
++        ServiceCompat.startForeground(
++            this, ID, notification(R.string.assist_local_adb_searching),
++            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
++        )
++        try {
++            discovery = AdbMdns(this, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { host, port ->
++                handler.post {
++                    if (discovery == null) return@post
++                    pairingPort = port.takeIf { host != null && it in 1..65535 }
++                    val found = pairingPort != null
++                    notify(if (found) R.string.assist_local_adb_code_ready else R.string.assist_local_adb_searching, found)
++                }
++            }.also { it.start() }
++        } catch (_: RuntimeException) {
++            finish(R.string.assist_local_adb_pair_failed)
++            return
++        }
++        expiry = scope.launch {
++            delay(120_000)
++            finish(R.string.assist_local_adb_search_expired)
++        }
++    }
++
++    private fun beginPairing(port: Int, code: String) {
++        stopDiscovery()
++        expiry?.cancel()
++        notify(R.string.assist_local_adb_pairing)
++        pairing = scope.launch {
++            val paired = withTimeoutOrNull(20_000) { LocalAdb.pair(this@LocalAdbPairingService, port, code) } == true
++            if (!paired) {
++                finish(R.string.assist_local_adb_pair_failed)
++                return@launch
++            }
++            val ready = withTimeoutOrNull(35_000) { LocalAdb.ready(this@LocalAdbPairingService, 5555, true) } == true
++            finish(if (ready) R.string.assist_local_adb_authenticated else R.string.assist_local_adb_paired)
++        }
++    }
++
++    private fun stopDiscovery() {
++        val browser = discovery
++        discovery = null
++        pairingPort = null
++        runCatching { browser?.stop() }
++    }
++
++    private fun notify(status: Int, reply: Boolean = false) {
++        notifications.notify(ID, notification(status, reply))
++    }
++
++    private fun notification(status: Int, reply: Boolean = false, ongoing: Boolean = true): Notification {
++        val open = PendingIntent.getActivity(
++            this, 0, Intent(this, RemoteAssistActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
++        )
++        val builder = Notification.Builder(this, CHANNEL)
++            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
++            .setContentTitle(getString(R.string.assist_local_adb_setup))
++            .setContentText(getString(status))
++            .setStyle(Notification.BigTextStyle().bigText(getString(status)))
++            .setContentIntent(open)
++            .setVisibility(Notification.VISIBILITY_PRIVATE)
++            .setOngoing(ongoing)
++            .setAutoCancel(!ongoing)
++        if (reply) {
++            val input = RemoteInput.Builder(CODE).setLabel(getString(R.string.assist_local_adb_reply)).build()
++            val replyIntent = PendingIntent.getService(
++                this, 0, Intent(this, LocalAdbPairingService::class.java).setAction(REPLY),
++                if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0,
++            )
++            builder.addAction(Notification.Action.Builder(
++                null, getString(R.string.assist_local_adb_reply), replyIntent,
++            ).addRemoteInput(input).build())
++        }
++        if (ongoing) {
++            val stop = PendingIntent.getService(
++                this, 0, Intent(this, LocalAdbPairingService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE,
++            )
++            builder.addAction(Notification.Action.Builder(null, getString(android.R.string.cancel), stop).build())
++        }
++        return builder.build()
++    }
++
++    private fun finish(status: Int) {
++        stopDiscovery()
++        stopForeground(STOP_FOREGROUND_REMOVE)
++        notifications.notify(ID, notification(status, ongoing = false))
++        stopSelf()
++    }
++
++    override fun onDestroy() {
++        stopDiscovery()
++        handler.removeCallbacksAndMessages(null)
++        scope.cancel()
++        super.onDestroy()
++    }
++
++    companion object {
++        private const val CHANNEL = "jremote_local_adb_pairing"
++        private const val ID = 15556
++        private const val START = "jremote.localadb.START"
++        private const val STOP = "jremote.localadb.STOP"
++        private const val REPLY = "jremote.localadb.REPLY"
++        private const val CODE = "pairingCode"
++
++        internal fun start(activity: RemoteAssistActivity) {
++            ContextCompat.startForegroundService(activity, Intent(activity, LocalAdbPairingService::class.java).setAction(START))
++        }
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt b/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt
@@ -1393,10 +1691,10 @@ index b07e364..92418d6 100644
              onDismissRequest = { confirmLeave = false },
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000..c90f184
+index 0000000..369e0a1
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1220 @@
+@@ -0,0 +1,1281 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -1450,6 +1748,8 @@ index 0000000..c90f184
 +import com.scrcpy.remote.assist.AvailabilityService
 +import com.scrcpy.remote.assist.LOOPBACK
 +import com.scrcpy.remote.assist.LoginException
++import com.scrcpy.remote.assist.LocalAdb
++import com.scrcpy.remote.assist.LocalAdbPairingService
 +import com.scrcpy.remote.assist.OperatorTunnel
 +import com.scrcpy.remote.assist.RelayLogin
 +import com.scrcpy.remote.assist.sshError
@@ -1487,6 +1787,11 @@ index 0000000..c90f184
 +    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
 +        if (allowed) activate() else message(R.string.assist_notifications_required)
 +    }
++
++    private val pairingNotifications =
++        registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
++            if (allowed) launchLocalAdbPairing() else message(R.string.assist_notifications_required)
++        }
 +
 +    override fun onCreate(savedInstanceState: Bundle?) {
 +        super.onCreate(savedInstanceState)
@@ -1534,7 +1839,7 @@ index 0000000..c90f184
 +        tools.button(R.string.assist_pair_adb) {
 +            startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_PAIRING, true))
 +        }
-+        tools.button(R.string.assist_check_local_adb, callback = ::showLocalAdbStatus)
++        tools.button(R.string.assist_local_adb_setup, callback = ::showLocalAdbStatus)
 +
 +        modes = layout.card()
 +        modes.addView(label(R.string.assist_mode, 14f, bold = true).apply {
@@ -1633,20 +1938,74 @@ index 0000000..c90f184
 +
 +    private fun showLocalAdbStatus() {
 +        lifecycleScope.launch {
-+            val reachable = withContext(Dispatchers.IO) {
-+                AssistSsh.adbAvailable(preferences.profile(AssistRole.DEVICE).adbPort)
-+            }
-+            AlertDialog.Builder(this@RemoteAssistActivity).setTitle(R.string.assist_check_local_adb)
-+                .setMessage(if (reachable) R.string.assist_adb_port_reachable else R.string.assist_adb_port_unreachable)
-+                .setPositiveButton(R.string.close, null)
-+                .setNeutralButton(R.string.assist_developer_settings) { _, _ ->
-+                    try {
-+                        startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-+                    } catch (_: android.content.ActivityNotFoundException) {
-+                        startActivity(Intent(Settings.ACTION_SETTINGS))
++            val authenticated = LocalAdb.ready(this@RemoteAssistActivity,
++                preferences.profile(AssistRole.DEVICE).adbPort, restore = false)
++            val status = if (authenticated) R.string.assist_local_adb_authenticated else R.string.assist_adb_port_unreachable
++            val dialog = AlertDialog.Builder(this@RemoteAssistActivity)
++                .setTitle(R.string.assist_local_adb_setup)
++                .setMessage(getString(status) + "\n\n" + getString(R.string.assist_local_adb_instructions))
++                .setNegativeButton(R.string.close, null)
++            if (Build.VERSION.SDK_INT >= 30) {
++                dialog.setPositiveButton(R.string.assist_local_adb_start_pairing) { _, _ ->
++                    if (Build.VERSION.SDK_INT >= 33 &&
++                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
++                        pairingNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
++                    } else {
++                        launchLocalAdbPairing()
 +                    }
-+                }.show()
++                }.setNeutralButton(R.string.assist_local_adb_manual) { _, _ -> showLocalAdbManualPairing() }
++            }
++            dialog.show()
 +        }
++    }
++
++    private fun launchLocalAdbPairing() {
++        try {
++            LocalAdbPairingService.start(this)
++            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
++        } catch (_: android.content.ActivityNotFoundException) {
++            startActivity(Intent(Settings.ACTION_SETTINGS))
++        } catch (_: IllegalStateException) {
++            message(R.string.assist_local_adb_pair_failed)
++        }
++    }
++
++    private fun showLocalAdbManualPairing() {
++        val content = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(20), 0, dp(20), dp(12))
++        }
++        val portField = content.field(R.string.assist_local_adb_pairing_port, InputType.TYPE_CLASS_NUMBER)
++        val codeField = content.field(R.string.assist_local_adb_reply, InputType.TYPE_CLASS_NUMBER).apply {
++            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
++        }
++        val dialog = AlertDialog.Builder(this).setTitle(R.string.assist_local_adb_manual)
++            .setMessage(R.string.assist_local_adb_manual_help).setView(content)
++            .setNegativeButton(android.R.string.cancel, null)
++            .setPositiveButton(R.string.assist_local_adb_start_pairing, null).create()
++        dialog.setOnShowListener {
++            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
++                val port = portField.text.toString().toIntOrNull()
++                val code = codeField.text.toString()
++                if (port == null || port !in 1..65535) {
++                    portField.error = getString(R.string.assist_local_adb_bad_port)
++                } else if (code.length != 6 || code.any { it !in '0'..'9' }) {
++                    codeField.error = getString(R.string.assist_local_adb_bad_code)
++                } else {
++                    dialog.dismiss()
++                    runNetwork {
++                        val paired = LocalAdb.pair(this, port, code)
++                        val ready = paired && LocalAdb.ready(this, preferences.profile(AssistRole.DEVICE).adbPort, restore = true)
++                        message(when {
++                            ready -> R.string.assist_local_adb_authenticated
++                            paired -> R.string.assist_local_adb_paired
++                            else -> R.string.assist_local_adb_pair_failed
++                        })
++                    }
++                }
++            }
++        }
++        dialog.show()
 +    }
 +
 +    private fun render() {
@@ -2713,10 +3072,10 @@ index 0000000..6a3d935
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000..c6b5d78
+index 0000000..103a755
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,131 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -2728,7 +3087,7 @@ index 0000000..c6b5d78
 +    <string name="assist_disable">Desactivar asistencia</string>
 +    <string name="assist_disabled">Asistencia desactivada.</string>
 +    <string name="assist_connecting">Abriendo la conexión SSH…</string>
-+    <string name="assist_wait_adb">Esperando el puerto ADB local de Nightzuku.</string>
++    <string name="assist_wait_adb">ADB local sin autorización o sin conexión. Abre Configurar ADB de este teléfono.</string>
 +    <string name="assist_available">Disponible</string>
 +    <string name="assist_available_for">Disponible para %1$s</string>
 +    <string name="assist_default_operator">José Luis</string>
@@ -2825,10 +3184,23 @@ index 0000000..c6b5d78
 +    <string name="assist_title">%1$s · %2$s</string>
 +    <string name="assist_local_devices">Dispositivos ADB</string>
 +    <string name="assist_pair_adb">Emparejar por Wi-Fi</string>
-+    <string name="assist_check_local_adb">Comprobar ADB de este teléfono</string>
-+    <string name="assist_adb_port_reachable">El puerto ADB local responde. La autorización se comprueba al iniciar una conexión de asistencia.</string>
-+    <string name="assist_adb_port_unreachable">El puerto ADB local no responde. Si este teléfono va a recibir asistencia, activa el ADB local en Nightzuku y vuelve a comprobarlo.</string>
-+    <string name="assist_developer_settings">Opciones de desarrollador</string>
++    <string name="assist_adb_port_unreachable">La aplicación todavía no puede autenticarse con el ADB local.</string>
++    <string name="assist_local_adb_setup">Configurar ADB de este teléfono</string>
++    <string name="assist_local_adb_instructions">En Android 11 o posterior, abre Depuración inalámbrica y elige Vincular con código. Responde a la notificación de JolufaSoft Remote con ese código. Al vincular, autorizas a la aplicación a activar y recuperar el modo ADB TCP para recibir asistencia. Android puede exponer ese puerto en la red local y exige autorizar cada clave nueva.</string>
++    <string name="assist_local_adb_start_pairing">Vincular este teléfono</string>
++    <string name="assist_local_adb_manual">Ingresar puerto y código</string>
++    <string name="assist_local_adb_manual_help">Mantén abierto Vincular con código en Depuración inalámbrica, por ejemplo en pantalla dividida. Usa el puerto que aparece junto al código.</string>
++    <string name="assist_local_adb_pairing_port">Puerto de vinculación</string>
++    <string name="assist_local_adb_reply">Código de vinculación</string>
++    <string name="assist_local_adb_bad_code">El código debe tener seis dígitos.</string>
++    <string name="assist_local_adb_bad_port">Usa un puerto de 1 a 65535.</string>
++    <string name="assist_local_adb_searching">Abre Depuración inalámbrica y elige Vincular con código.</string>
++    <string name="assist_local_adb_code_ready">Responde aquí con el código de Android antes de cerrar el cuadro de vinculación.</string>
++    <string name="assist_local_adb_pairing">Vinculando con Android y comprobando ADB local…</string>
++    <string name="assist_local_adb_pair_failed">No se pudo vincular. Genera un código nuevo y vuelve a intentarlo.</string>
++    <string name="assist_local_adb_search_expired">Tiempo de vinculación agotado. Vuelve a abrir Configurar ADB.</string>
++    <string name="assist_local_adb_authenticated">ADB local autenticado. Android puede pedir que autorices la clave del teléfono que da asistencia al conectarlo por primera vez.</string>
++    <string name="assist_local_adb_paired">Vinculación completada. ADB TCP todavía no responde. Comprueba que Depuración inalámbrica siga activa.</string>
 +    <string name="assist_both_modes">Dar y recibir asistencia</string>
 +    <string name="assist_password_match">Las contraseñas coinciden.</string>
 +    <string name="assist_enable_both_modes">Habilitar ambos modos</string>
@@ -2848,7 +3220,7 @@ index 1d88699..2d77dc8 100644
      <string name="compact_audio_notice">Audio needs attention. Open more controls.</string>
      <string name="compact_settings_notice">Saved settings are waiting to apply. Open more controls.</string>
 diff --git a/app/src/main/res/values/connection_checkup_strings.xml b/app/src/main/res/values/connection_checkup_strings.xml
-index cdd4ef8..d5c4bb2 100644
+index cdd4ef8..4302697 100644
 --- a/app/src/main/res/values/connection_checkup_strings.xml
 +++ b/app/src/main/res/values/connection_checkup_strings.xml
 @@ -1,32 +1,32 @@
@@ -2904,7 +3276,7 @@ index cdd4ef8..d5c4bb2 100644
 +    <string name="checkup_action_reach">Comprueba la dirección y que ambos teléfonos estén conectados.</string>
 +    <string name="checkup_action_pair">En el teléfono asistido, abre Depuración inalámbrica y elige Vincular con código.</string>
 +    <string name="checkup_action_authorize">Desbloquea el teléfono asistido y acepta la solicitud de depuración si aparece.</string>
-+    <string name="checkup_action_adb_port">En el teléfono asistido, abre Comprobar ADB, revisa Nightzuku y acepta la autorización de depuración si aparece.</string>
++    <string name="checkup_action_adb_port">En el teléfono asistido, abre Configurar ADB de este teléfono y acepta la autorización de depuración si aparece.</string>
 +    <string name="checkup_action_deploy">Comprueba que el teléfono asistido tenga espacio libre y vuelve a conectar.</string>
 +    <string name="checkup_action_start">Desbloquea el teléfono asistido, mantén la pantalla encendida y vuelve a conectar.</string>
 +    <string name="checkup_action_setting">Cambia el ajuste que rechazó el teléfono, según el detalle, y vuelve a conectar.</string>
