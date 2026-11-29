@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>JolufaSoft Remote · Control web</title>
+<link rel="stylesheet" href="/panel.css">
+<script defer src="/panel.js"></script>
+<body>
+<header class="mast">
+  <a class="wordmark" href="/" aria-label="JolufaSoft Remote, inicio">JolufaSoft <strong>Remote</strong></a>
+  <span class="sub">Control web</span>
+</header>
+
+<main>
+  <section class="login" id="login">
+    <h1>Acceso al control remoto</h1>
+    <form id="login-form">
+      <label for="code">Código que aparece en la terminal</label>
+      <input id="code" name="code" type="password" required maxlength="80" autocomplete="off" spellcheck="false">
+      <button class="primary" type="submit">Entrar</button>
+    </form>
+    <p class="feedback" id="login-feedback" role="alert"></p>
+  </section>
+
+  <section class="workspace" id="workspace" hidden>
+    <div class="display">
+      <div class="display-bar">
+        <h1 id="device">Teléfono asistido</h1>
+        <span class="status" id="status" role="status">Conectando…</span>
+      </div>
+      <div class="screen" id="screen" tabindex="0" aria-label="Pantalla Android. Las flechas envían el mando a Android. Tab vuelve a los controles.">
+        <img id="frame" alt="Pantalla del Android asistido" draggable="false" hidden>
+        <p id="screen-message">Cargando pantalla…</p>
+      </div>
+    </div>
+    <aside class="controls" aria-label="Controles del teléfono">
+      <h2>Navegación</h2>
+      <div class="system-controls">
+        <button data-key="back">Atrás</button>
+        <button data-key="home">Inicio</button>
+        <button data-key="recent">Recientes</button>
+      </div>
+      <h2>Mando direccional</h2>
+      <div class="pad">
+        <button data-key="up" aria-label="Arriba">↑</button>
+        <button data-key="left" aria-label="Izquierda">←</button>
+        <button data-key="enter" class="primary">Aceptar</button>
+        <button data-key="right" aria-label="Derecha">→</button>
+        <button data-key="down" aria-label="Abajo">↓</button>
+      </div>
+      <div class="utility">
+        <button data-key="wake">Activar pantalla</button>
+        <button id="refresh">Actualizar vista</button>
+      </div>
+      <p class="hint">Tocá o arrastrá sobre la pantalla. Enfocala para enviar las flechas y Enter directamente a Android.</p>
+      <p class="feedback" id="control-feedback" role="alert"></p>
+    </aside>
+  </section>
+</main>
+</body>
+</html>
