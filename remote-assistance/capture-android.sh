@@ -55,6 +55,10 @@ def tap_node(node):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
+def open_home():
+    adb("shell", "am", "start", "-W", "-n",
+        "com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity")
+
 def tap(label):
     tap_node(wait_for(label, exact=True))
 
@@ -91,8 +95,7 @@ assert_hidden("Dirección IP", "Puerto de vinculación")
 adb("shell", "input", "keyevent", "4")
 tap("Ajustes")
 shot("08-ajustes-duplicacion", "Ajustes de duplicación")
-adb("shell", "input", "keyevent", "4")
-adb("shell", "input", "keyevent", "4")
+open_home()
 tap("Menú")
 tap("Cuidado y localización")
 shot("09-cuidado", "Ver última ubicación en el mapa")
@@ -103,12 +106,11 @@ adb("shell", "input", "keyevent", "4")
 tap("Proveedor del mapa")
 shot("11-proveedor-mapa", "Dirección HTTPS del estilo del mapa")
 
-adb("shell", "input", "keyevent", "4")
-adb("shell", "input", "keyevent", "4")
+open_home()
 tap("Menú")
 tap("Avisos entre teléfonos")
 shot("14-avisos", "Avisos entre teléfonos")
-adb("shell", "input", "keyevent", "4")
+open_home()
 tap("Menú")
 tap("Respaldo y restauración")
 shot("12-respaldo", "Respaldo y restauración")
