@@ -2977,10 +2977,10 @@ index 0000000000000000000000000000000000000000..c0fe2c3ef9e2d62047102b5ec876eecd
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/NightzukuAdbDiscovery.kt b/app/src/main/java/com/scrcpy/remote/assist/NightzukuAdbDiscovery.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..2efd944bbc9fab808f20c359d29c99638a92887c
+index 0000000000000000000000000000000000000000..0fd11bd8930d74dd45fb1c654a1fff957db87ac3
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/NightzukuAdbDiscovery.kt
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,261 @@
 +// Adapted from Nightzuku AdbMdns.kt at 14c7e3347c60cf99bc1b616dcaf21e372ad7e019.
 +// SPDX-License-Identifier: Apache-2.0
 +package com.scrcpy.remote.assist
@@ -3027,6 +3027,10 @@ index 0000000000000000000000000000000000000000..2efd944bbc9fab808f20c359d29c9963
 +    private var restartScheduled = false
 +    private var restartAttempts = 0
 +    private val handler = Handler(Looper.getMainLooper())
++    private val restart = Runnable {
++        restartScheduled = false
++        if (running && !registered) discover()
++    }
 +    private val listener = DiscoveryListener(this)
 +    private val nsdManager = checkNotNull(context.getSystemService(NsdManager::class.java))
 +    private val multicast = if (Build.VERSION.SDK_INT < 34) {
@@ -3052,7 +3056,7 @@ index 0000000000000000000000000000000000000000..2efd944bbc9fab808f20c359d29c9963
 +        if (multicast?.isHeld == true) multicast.release()
 +        restartScheduled = false
 +        restartAttempts = 0
-+        handler.removeCallbacksAndMessages(null)
++        handler.removeCallbacks(restart)
 +        if (registered) {
 +            runCatching { nsdManager.stopServiceDiscovery(listener) }
 +                .onFailure { error -> Log.v(TAG, "stopServiceDiscovery failed", error) }
@@ -3077,10 +3081,7 @@ index 0000000000000000000000000000000000000000..2efd944bbc9fab808f20c359d29c9963
 +        restartScheduled = true
 +        Log.w(TAG, "Scheduling mDNS restart for $serviceType in ${delayMs}ms ($reason)")
 +
-+        handler.postDelayed({
-+            restartScheduled = false
-+            if (running && !registered) discover()
-+        }, delayMs)
++        handler.postDelayed(restart, delayMs)
 +    }
 +
 +    private fun onDiscoveryStart() {
@@ -3089,6 +3090,7 @@ index 0000000000000000000000000000000000000000..2efd944bbc9fab808f20c359d29c9963
 +            runCatching { nsdManager.stopServiceDiscovery(listener) }
 +            return
 +        }
++        handler.removeCallbacks(restart)
 +        restartScheduled = false
 +        restartAttempts = 0
 +    }

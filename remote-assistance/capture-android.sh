@@ -67,6 +67,8 @@ def shot(name, label):
 shot("01-inicio", "JolufaSoft Remote")
 tap("Configurar ADB")
 shot("02-configuracion-adb", "Vincular este teléfono")
+wait_for("detecta el puerto automáticamente")
+assert all("ingresar puerto" not in n.get("text", "").casefold() for n in tree().iter("node"))
 adb("shell", "input", "keyevent", "4")
 tap("Menú")
 shot("03-menu", "Herramientas del dispositivo")
