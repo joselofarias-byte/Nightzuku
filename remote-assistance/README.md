@@ -1,4 +1,4 @@
-# JolufaSoft Remote 0.9.5-beta
+# JolufaSoft Remote 0.9.6-beta
 
 Instala el APK en ambos teléfonos y selecciona el mismo servidor en los dos. Cada teléfono asistido se registra una vez con usuario, contraseña y un nombre. En el operador, inicia sesión una vez y elige el teléfono de la lista. La aplicación registra automáticamente sus claves SSH y obtiene la huella del servidor mediante HTTPS. Las contraseñas se usan al iniciar sesión. El operador conserva un token y el teléfono asistido conserva su identidad SSH en el almacenamiento privado de la app.
 
@@ -55,6 +55,10 @@ La ayuda breve sobre el uso y los servidores se abre desde **Menú ⋮ → Ayuda
 `bash build-android.sh local` compila explícitamente para pruebas y deja el resultado en `dist/local`.
 
 Para preconfigurar un dominio principal distinto antes de compilar, define `ORG_GRADLE_PROJECT_jremoteDefaultServer` con el nombre completo.
+
+## Control web desde computadora o TV Box
+
+El [panel web](web/README.md) permite seleccionar un teléfono autorizado, ver y controlar su pantalla, comprobar ADB y cerrar el túnel desde el navegador. En el TV Box, activa **Usar mando en Android**. Atrás, Esc o mantener Aceptar un segundo vuelve al panel.
 
 ## Inicio de sesión y modos de asistencia
 
