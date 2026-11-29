@@ -1,6 +1,8 @@
-# JolufaSoft Remote 0.9.9-beta
+# JolufaSoft Remote 0.9.10-beta
 
-Instala el APK en ambos teléfonos y selecciona el mismo servidor en los dos. Cada teléfono asistido se registra una vez con usuario, contraseña y un nombre. En el operador, inicia sesión una vez y elige el teléfono de la lista. La aplicación registra automáticamente sus claves SSH y obtiene la huella del servidor mediante HTTPS. Las contraseñas se usan al iniciar sesión. El operador conserva un token y el teléfono asistido conserva su identidad SSH en el almacenamiento privado de la app.
+El operador administrador inicia sesión una vez y usa **Invitar un teléfono**. En el otro teléfono se abre el enlace o se copia y se toca **Recibir con invitación**. El enlace caduca en cinco minutos, se utiliza una sola vez y configura el servidor y el rol de asistencia. El teléfono confirma el vínculo y completa la autorización de Android desde **Configurar ADB de este teléfono**. La app genera y guarda sus propias llaves. **Ingresar con mi cuenta** abre el formulario de acceso existente.
+
+En la misma red Wi-Fi, abrí **Dispositivos ADB → Vincular dispositivo**. Abrí el cuadro de código de la depuración inalámbrica en el otro Android y elegí el equipo detectado. La app descubre el puerto de vinculación, solicita el código de Android y guarda el puerto de conexión tras comprobar la autenticación. El ingreso manual sigue disponible como respaldo.
 
 ## Acceso HTTPS con Caddy
 
@@ -31,7 +33,16 @@ La cuenta inicial `remote-operator-01` administra las cuentas desde **Dar asiste
 
 Al cambiar una contraseña o desactivar una cuenta se revocan sus credenciales para conexiones nuevas. Un túnel SSH ya establecido puede seguir abierto hasta que termine su conexión. Los teléfonos afectados deben volver a iniciar sesión para registrar su llave.
 
-En una instalación existente, actualiza `/etc/jremote-login/relay-login.py` y reinicia solo `jremote-login.service`. La API migra las dos cuentas iniciales y los equipos registrados durante el arranque.
+Para usar invitaciones en una instalación existente, ejecutá estos comandos desde el directorio `remote-assistance` de esta versión. Reinician solo el servicio de acceso y conservan las cuentas y los teléfonos registrados.
+
+```bash
+python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("relay-login.py").read_text())'
+sudo install -o root -g root -m 0644 relay-login.py /etc/jremote-login/relay-login.py
+sudo systemctl restart jremote-login.service
+sudo systemctl is-active jremote-login.service
+```
+
+Las invitaciones pendientes caducan cuando se reinicia el servicio. El alta por invitación usa el rol asistido de la cuenta interna inicial.
 
 ## Nombres visibles, avatares y bloqueo local
 
@@ -43,7 +54,7 @@ En cada teléfono, **Menú ⋮ → Bloqueo de la aplicación** permite configura
 
 ## Teléfonos
 
-- **Recibir asistencia** usa `remote-device-01` y su contraseña. Al iniciar sesión, ponle un nombre al teléfono y habilita la disponibilidad. Se mantiene mientras el servidor elegido y el ADB local autorizado estén disponibles. Configura ADB en el propio teléfono asistido desde **Configurar ADB de este teléfono**. La notificación indica cuando el teléfono está disponible. Para desactivar la asistencia, abre la aplicación y usa **Desactivar asistencia**.
+- **Recibir asistencia** admite invitación o ingreso con cuenta. La invitación toma el modelo como nombre inicial. Una vez vinculado, habilitá la disponibilidad. Se mantiene mientras el servidor elegido y el ADB local autorizado estén disponibles. Configura ADB en el propio teléfono asistido desde **Configurar ADB de este teléfono**. La notificación indica cuando el teléfono está disponible. Para desactivar la asistencia, abre la aplicación y usa **Desactivar asistencia**.
 - **Dar asistencia** usa `remote-operator-01` y su contraseña. Pulsa **Teléfonos** y elige el equipo. Acepta una vez en el equipo asistido la autorización ADB del cliente si Android la pide. Los teléfonos registrados aparecen en la lista aunque estén apagados o la disponibilidad esté desactivada.
 
 La ayuda breve sobre el uso y los servidores se abre desde **Menú ⋮ → Ayuda**.

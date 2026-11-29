@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392f51edbac8bcf8e771903251cc5aca5046..2692a25e6ff00f20426a600aafe792ac71de7650 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..82f0f44721913cd96ce7f48f39411b72168c7dbc 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,7 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -20,8 +20,8 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..2692a25e6ff00f20426a600aafe792ac
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 20
-+        versionName = "0.9.9-beta"
++        versionCode = 21
++        versionName = "0.9.10-beta"
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          buildConfigField("String", "PUBLISHER_NAME", buildConfigString(publisherName))
          buildConfigField("String", "PUBLISHER_EMAIL", buildConfigString(publisherEmail))
@@ -90,8 +90,52 @@ index 9bfb72faa80bdd0e4b97c5c43c586589b02a27d9..a970d4730fe2c972db3972f5ab79b8b5
      }
  
      @Test fun restartingUpdatesTheSameNotificationInsteadOfStackingThem() {
+diff --git a/app/src/androidTest/java/com/scrcpy/remote/ui/FormDialogsDesignTest.kt b/app/src/androidTest/java/com/scrcpy/remote/ui/FormDialogsDesignTest.kt
+index 8cfd99abc82a069628552cfdcbf08e16a427e534..0cead1066d2fde831afacb82c0ed6b47c091af95 100644
+--- a/app/src/androidTest/java/com/scrcpy/remote/ui/FormDialogsDesignTest.kt
++++ b/app/src/androidTest/java/com/scrcpy/remote/ui/FormDialogsDesignTest.kt
+@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsNotFocused
+ import androidx.compose.ui.test.junit4.createAndroidComposeRule
+ import androidx.compose.ui.test.onNodeWithText
+ import androidx.compose.ui.test.performTextReplacement
++import androidx.compose.ui.test.performClick
+ import androidx.test.ext.junit.runners.AndroidJUnit4
+ import com.scrcpy.remote.R
+ import org.junit.Assert.assertTrue
+@@ -55,7 +56,8 @@ class FormDialogsDesignTest {
+     }
+ 
+     @Test fun noPairingFieldIsFocusedUntilTapped() {
+-        show { PairDialog(PairingState.Idle, onPair = { _, _, _ -> }, onDismiss = {}) }
++        show { PairDialog(PairingState.Idle, onPair = { _, _, _, _ -> }, onDismiss = {}) }
++        openManualPairingIfAvailable()
+         assertInTouchMode(compose.activity)
+         for (field in listOf(R.string.field_ip_address, R.string.field_pairing_port, R.string.field_pairing_code)) {
+             compose.onNodeWithText(text(field)).assertIsNotFocused()
+@@ -63,13 +65,20 @@ class FormDialogsDesignTest {
+     }
+ 
+     @Test fun pairingFieldsSitTogether() {
+-        show { PairDialog(PairingState.Idle, onPair = { _, _, _ -> }, onDismiss = {}) }
++        show { PairDialog(PairingState.Idle, onPair = { _, _, _, _ -> }, onDismiss = {}) }
++        openManualPairingIfAvailable()
+         val address = top(R.string.field_ip_address)
+         val port = top(R.string.field_pairing_port)
+         assertTrue("Address and port are one field apart: ${(port - address) / density()} dp",
+             port - address <= FIELD_PITCH * density())
+     }
+ 
++    private fun openManualPairingIfAvailable() {
++        if (android.os.Build.VERSION.SDK_INT >= 30) {
++            compose.onNodeWithText(text(R.string.pair_manual_action)).performClick()
++        }
++    }
++
+     private fun top(label: Int) = compose.onNodeWithText(text(label)).fetchSemanticsNode().boundsInRoot.top
+ 
+     private fun show(content: @Composable () -> Unit) {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61aea2df73 100644
+index 21f85d9830c72ec82d664d024a2e90292ffd198b..0e348cde617d6653b177934762a4c37da451c0f8 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,22 @@
@@ -127,7 +171,7 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61
          android:dataExtractionRules="@xml/data_extraction_rules"
          android:enableOnBackInvokedCallback="false"
          tools:targetApi="33"
-@@ -45,34 +62,44 @@
+@@ -45,35 +62,51 @@
          android:supportsRtl="true"
          android:theme="@style/Theme.ScrcpyRemote">
  
@@ -144,24 +188,27 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61
                  <action android:name="android.intent.action.MAIN" />
                  <category android:name="android.intent.category.LAUNCHER" />
              </intent-filter>
-+        </activity>
- 
+-
 -            <!-- Quick-connect deep link: scrcpy://connect?host=192.168.1.20&port=5555 -->
 -            <intent-filter android:autoVerify="false">
--                <action android:name="android.intent.action.VIEW" />
--                <category android:name="android.intent.category.DEFAULT" />
--                <category android:name="android.intent.category.BROWSABLE" />
++            <intent-filter>
+                 <action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <category android:name="android.intent.category.BROWSABLE" />
 -                <data android:scheme="scrcpy" />
 -            </intent-filter>
-+        <activity android:name=".ui.RemoteAssistActivity" android:exported="false" />
- 
+-
 -            <!-- Share a file straight to a device: the picked device is connected and sent it. -->
 -            <intent-filter>
 -                <action android:name="android.intent.action.SEND" />
 -                <category android:name="android.intent.category.DEFAULT" />
 -                <data android:mimeType="*/*" />
--            </intent-filter>
--        </activity>
++                <data android:scheme="jolufasoft-remote" android:host="receive" />
+             </intent-filter>
+         </activity>
+ 
++        <activity android:name=".ui.RemoteAssistActivity" android:exported="false" />
++
 +        <activity android:name=".alerts.CareBackupActivity" android:exported="false" />
 +        <activity android:name=".alerts.CareMapActivity" android:exported="false" />
 +        <activity android:name=".alerts.CareActivity" android:exported="false" />
@@ -191,10 +238,11 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61
 +
 +        <activity android:name=".ui.MainActivity" android:exported="false" />
 +        <activity android:name=".ui.AssistLockActivity" android:exported="false" />
- 
++
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
-@@ -92,6 +119,23 @@
+           screen drops because the button press already went to the device. Predictive back hands
+@@ -92,6 +125,23 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -599,10 +647,10 @@ index 0000000000000000000000000000000000000000..7cd74f391a707d17c403dd178e52a0ed
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a7b18db7b7377ee16549130e7938c1a9af753b0
+index 0000000000000000000000000000000000000000..f800c3b9751cc42ad98f5702aa2de8beceac0736
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,323 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -684,6 +732,8 @@ index 0000000000000000000000000000000000000000..7a7b18db7b7377ee16549130e7938c1a
 +            form.addView(this)
 +        }
 +        fun addAction(resource: Int) = Button(this).apply {
++            stateListAnimator = null
++            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 +            isAllCaps = false
 +            setText(resource)
 +            setTextColor(getColor(R.color.assist_accent))
@@ -3077,10 +3127,10 @@ index 0000000000000000000000000000000000000000..c0fe2c3ef9e2d62047102b5ec876eecd
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/NightzukuAdbDiscovery.kt b/app/src/main/java/com/scrcpy/remote/assist/NightzukuAdbDiscovery.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..0fd11bd8930d74dd45fb1c654a1fff957db87ac3
+index 0000000000000000000000000000000000000000..53883d80085248a85f499e9f3f3386424518401f
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/NightzukuAdbDiscovery.kt
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,275 @@
 +// Adapted from Nightzuku AdbMdns.kt at 14c7e3347c60cf99bc1b616dcaf21e372ad7e019.
 +// SPDX-License-Identifier: Apache-2.0
 +package com.scrcpy.remote.assist
@@ -3108,13 +3158,16 @@ index 0000000000000000000000000000000000000000..0fd11bd8930d74dd45fb1c654a1fff95
 +
 +internal data class AdbEndpoint(
 +    val host: String,
-+    val port: Int
++    val port: Int,
++    val label: String = "",
 +)
 +
 +@RequiresApi(Build.VERSION_CODES.R)
 +internal class NightzukuAdbDiscovery(
 +    context: Context,
 +    private val serviceType: String,
++    private val includeLan: Boolean = false,
++    private val onDevices: ((List<AdbEndpoint>) -> Unit)? = null,
 +    private val onEndpoint: (AdbEndpoint?) -> Unit
 +) {
 +
@@ -3122,6 +3175,7 @@ index 0000000000000000000000000000000000000000..0fd11bd8930d74dd45fb1c654a1fff95
 +    private var running = false
 +    private var serviceName: String? = null
 +    private val candidates = mutableSetOf<String>()
++    private val lanDevices = linkedMapOf<String, AdbEndpoint>()
 +    private val pending = ArrayDeque<NsdServiceInfo>()
 +    private var resolving: String? = null
 +    private var restartScheduled = false
@@ -3151,6 +3205,7 @@ index 0000000000000000000000000000000000000000..0fd11bd8930d74dd45fb1c654a1fff95
 +        running = false
 +        serviceName = null
 +        candidates.clear()
++        lanDevices.clear()
 +        pending.clear()
 +        resolving = null
 +        if (multicast?.isHeld == true) multicast.release()
@@ -3199,10 +3254,12 @@ index 0000000000000000000000000000000000000000..0fd11bd8930d74dd45fb1c654a1fff95
 +        registered = false
 +        serviceName = null
 +        candidates.clear()
++        lanDevices.clear()
 +        pending.clear()
 +        resolving = null
 +        if (running) {
 +            onEndpoint(null)
++            onDevices?.invoke(emptyList())
 +            scheduleRestart("discovery stopped unexpectedly")
 +        }
 +    }
@@ -3213,7 +3270,7 @@ index 0000000000000000000000000000000000000000..0fd11bd8930d74dd45fb1c654a1fff95
 +    }
 +
 +    private fun onServiceFound(info: NsdServiceInfo) {
-+        if (!running || !candidates.add(info.serviceName)) return
++        if (!running || candidates.size >= 64 || !candidates.add(info.serviceName)) return
 +        pending.addLast(info)
 +        resolveNext()
 +    }
@@ -3244,6 +3301,9 @@ index 0000000000000000000000000000000000000000..0fd11bd8930d74dd45fb1c654a1fff95
 +
 +    private fun onServiceLost(info: NsdServiceInfo) {
 +        candidates.remove(info.serviceName)
++        if (lanDevices.remove(info.serviceName) != null) {
++            onDevices?.invoke(lanDevices.values.distinctBy { it.host to it.port })
++        }
 +        if (info.serviceName == serviceName) {
 +            serviceName = null
 +            onEndpoint(null)
@@ -3253,9 +3313,13 @@ index 0000000000000000000000000000000000000000..0fd11bd8930d74dd45fb1c654a1fff95
 +    private fun onServiceResolved(resolvedService: NsdServiceInfo) {
 +        val host = resolvedService.host?.hostAddress ?: return
 +        val port = resolvedService.port
-+        if (running && port in 1..65535 && resolvedService.serviceName in candidates &&
-+            isLocalAddress(host) && isPortAvailable(host, port)
-+        ) {
++        if (!running || port !in 1..65535 || resolvedService.serviceName !in candidates) return
++        if (includeLan) {
++            if (isLocalAddress(host)) return
++            val label = resolvedService.serviceName.filterNot(Char::isISOControl).take(60)
++            lanDevices[resolvedService.serviceName] = AdbEndpoint(host, port, label)
++            onDevices?.invoke(lanDevices.values.distinctBy { it.host to it.port })
++        } else if (isLocalAddress(host) && isPortAvailable(host, port)) {
 +            serviceName = resolvedService.serviceName
 +            onEndpoint(AdbEndpoint(host, port))
 +        }
@@ -3851,10 +3915,10 @@ index bedc9cd0fd9cbfcc41a8380766d1bb335c78d11b..fe0b2b7d4701322fcb7b8d95c26a4ae3
  
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..018c9778ba5a1ad2441c88cb9eb216023a146dc3
+index 0000000000000000000000000000000000000000..782ab614558bcd43e1a885dc0d4d983ee655cc78
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,109 @@
 +package com.scrcpy.remote.ui
 +
 +import android.content.Intent
@@ -3891,7 +3955,7 @@ index 0000000000000000000000000000000000000000..018c9778ba5a1ad2441c88cb9eb21602
 +        val login = getSharedPreferences("relay_login", MODE_PRIVATE)
 +        val home = AssistHome.saved(login)
 +        val lock = AppLock(this).mode
-+        if (home == AssistHome.FULL || lock == AppLock.Mode.OFF) {
++        if (intent.action == Intent.ACTION_VIEW || home == AssistHome.FULL || lock == AppLock.Mode.OFF) {
 +            forwardToAdmin = true
 +            return
 +        }
@@ -3958,7 +4022,9 @@ index 0000000000000000000000000000000000000000..018c9778ba5a1ad2441c88cb9eb21602
 +        if (!dispatch) return
 +        dispatch = false
 +        com.scrcpy.remote.alerts.CareService.resumeIfConfigured(this)
-+        if (forwardToAdmin) startActivity(Intent(this, RemoteAssistActivity::class.java))
++        if (forwardToAdmin) startActivity(Intent(this, RemoteAssistActivity::class.java).apply {
++            if (intent.action == Intent.ACTION_VIEW) data = intent.data?.takeIf { it.toString().length <= 400 }
++        })
 +        if (forwardToAdmin || closeAfterLaunch) finish()
 +    }
 +}
@@ -4281,6 +4347,163 @@ index 889a09518d0996fb5ea619155a93c6081630d8a3..eec9a80965f02d7117b2e216fde3302e
                  if (onAppPage != null) for (page in DeviceAppPages.offered(app)) {
                      DropdownMenuItem(
                          text = { Text(stringResource(page.label)) },
+diff --git a/app/src/main/java/com/scrcpy/remote/ui/Dialogs.kt b/app/src/main/java/com/scrcpy/remote/ui/Dialogs.kt
+index fdfaeb6ae95fbd087d2a93b303ebb2a30bbc63f7..91cf19a8906afb3b582e16d0fd90409636434ab8 100644
+--- a/app/src/main/java/com/scrcpy/remote/ui/Dialogs.kt
++++ b/app/src/main/java/com/scrcpy/remote/ui/Dialogs.kt
+@@ -1,6 +1,9 @@
+ package com.scrcpy.remote.ui
+ 
++import android.os.Build
+ import com.scrcpy.remote.R
++import com.scrcpy.remote.assist.AdbEndpoint
++import com.scrcpy.remote.assist.NightzukuAdbDiscovery
+ 
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+@@ -44,6 +47,8 @@ import androidx.compose.material3.Switch
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextButton
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.DisposableEffect
++import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+@@ -309,18 +314,36 @@ internal fun asciiDigitsOnly(value: String, max: Int = Int.MAX_VALUE): String =
+ @Composable
+ fun PairDialog(
+     state: PairingState,
+-    onPair: (host: String, port: Int, code: String) -> Unit,
++    onPair: (host: String, port: Int, code: String, discoverConnection: Boolean) -> Unit,
+     onDismiss: () -> Unit,
+ ) {
+     var host by rememberSaveable { mutableStateOf("") }
+     var port by rememberSaveable { mutableStateOf("") }
++    var manual by rememberSaveable { mutableStateOf(Build.VERSION.SDK_INT < 30) }
++    var selected by remember { mutableStateOf<AdbEndpoint?>(null) }
++    var devices by remember { mutableStateOf(emptyList<AdbEndpoint>()) }
++    val context = LocalContext.current
++    DisposableEffect(context, manual) {
++        devices = emptyList()
++        val browser = if (!manual && Build.VERSION.SDK_INT >= 30) {
++            runCatching {
++                NightzukuAdbDiscovery(context, NightzukuAdbDiscovery.TLS_PAIRING, includeLan = true,
++                    onDevices = { entries ->
++                        devices = entries
++                        selected = selected?.takeIf { it in entries }
++                    }) { }.also { it.start() }
++            }.getOrNull()
++        } else null
++        onDispose { browser?.stop() }
++    }
+     // Not saveable: a pairing code is a short-lived credential and must not sit in instance state.
+     var code by remember { mutableStateOf("") }
+ 
+     val portValue = port.toIntOrNull()
+     val validHost = SettingsValidation.endpointError(host, 5555) == null
+     val validPort = portValue != null && portValue in 1..65535
+-    val isValid = validHost && validPort && code.length == 6
++    val automaticEndpoint = selected?.takeIf { it in devices }
++    val isValid = code.length == 6 && (if (manual) validHost && validPort else automaticEndpoint != null)
+ 
+     AlertDialog(
+         onDismissRequest = onDismiss,
+@@ -330,33 +353,55 @@ fun PairDialog(
+                 Modifier.noInitialFocusInTouchMode().verticalScroll(rememberScrollState()),
+                 verticalArrangement = Arrangement.spacedBy(12.dp),
+             ) {
+-                InformationCard(stringResource(R.string.pair_help))
+-                val hostError = host.isNotEmpty() && !validHost
+-                val portError = port.isNotEmpty() && !validPort
+-                // As in the device editor: a line under a field only when there is an error to show.
+-                OutlinedTextField(
+-                    value = host,
+-                    onValueChange = { host = it.trim() },
+-                    label = { Text(stringResource(R.string.field_ip_address)) },
+-                    isError = hostError,
+-                    supportingText = if (hostError) {
+-                        { Text(stringResource(R.string.ui_host_error)) }
+-                    } else null,
+-                    singleLine = true,
+-                    modifier = Modifier.fillMaxWidth(),
+-                )
+-                OutlinedTextField(
+-                    value = port,
+-                    onValueChange = { port = asciiDigitsOnly(it, 5) },
+-                    label = { Text(stringResource(R.string.field_pairing_port)) },
+-                    isError = portError,
+-                    supportingText = if (portError) {
+-                        { Text(stringResource(R.string.ui_port_error)) }
+-                    } else null,
+-                    singleLine = true,
+-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+-                    modifier = Modifier.fillMaxWidth(),
+-                )
++                InformationCard(stringResource(if (manual) R.string.pair_help else R.string.pair_auto_help))
++                if (!manual) {
++                    if (devices.isEmpty()) Text(stringResource(R.string.pair_auto_search))
++                    else InsetGroup {
++                        devices.forEach { device ->
++                            InsetSelectRow(
++                                title = device.label.ifBlank { stringResource(R.string.pair_android_device) },
++                                detail = device.host,
++                                selected = device == selected,
++                                enabled = state !is PairingState.Pairing,
++                                onClick = { selected = device },
++                            )
++                        }
++                    }
++                }
++                if (Build.VERSION.SDK_INT >= 30) {
++                    TextButton(
++                        onClick = { manual = !manual; selected = null; code = "" },
++                        enabled = state !is PairingState.Pairing,
++                    ) { Text(stringResource(if (manual) R.string.pair_auto_action else R.string.pair_manual_action)) }
++                }
++                if (manual) {
++                    val hostError = host.isNotEmpty() && !validHost
++                    val portError = port.isNotEmpty() && !validPort
++                    // As in the device editor: a line under a field only when there is an error to show.
++                    OutlinedTextField(
++                        value = host,
++                        onValueChange = { host = it.trim() },
++                        label = { Text(stringResource(R.string.field_ip_address)) },
++                        isError = hostError,
++                        supportingText = if (hostError) {
++                            { Text(stringResource(R.string.ui_host_error)) }
++                        } else null,
++                        singleLine = true,
++                        modifier = Modifier.fillMaxWidth(),
++                    )
++                    OutlinedTextField(
++                        value = port,
++                        onValueChange = { port = asciiDigitsOnly(it, 5) },
++                        label = { Text(stringResource(R.string.field_pairing_port)) },
++                        isError = portError,
++                        supportingText = if (portError) {
++                            { Text(stringResource(R.string.ui_port_error)) }
++                        } else null,
++                        singleLine = true,
++                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
++                        modifier = Modifier.fillMaxWidth(),
++                    )
++                }
+                 OutlinedTextField(
+                     value = code,
+                     onValueChange = { code = asciiDigitsOnly(it, 6) },
+@@ -399,7 +444,10 @@ fun PairDialog(
+         confirmButton = {
+             Button(
+                 enabled = isValid && (state is PairingState.Idle || state is PairingState.Failure),
+-                onClick = { onPair(host, portValue ?: 0, code) },
++                onClick = {
++                    if (manual) onPair(host, portValue ?: 0, code, false)
++                    else automaticEndpoint?.let { onPair(it.host, it.port, code, true) }
++                },
+             ) { Text(stringResource(R.string.pair)) }
+         },
+         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/FloatingControls.kt b/app/src/main/java/com/scrcpy/remote/ui/FloatingControls.kt
 index c9ded7dbc5c1da617ce1a0d26c703568fdba7f09..6c9ac9fe4a627ef5f9b660e5f329bfcc2c6f0858 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/FloatingControls.kt
@@ -4352,7 +4575,7 @@ index c9ded7dbc5c1da617ce1a0d26c703568fdba7f09..6c9ac9fe4a627ef5f9b660e5f329bfcc
  }
  
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt
-index 8d31753e888c9587edf90a94c3fb1f23d6fcb56e..e7cdf099f58cfbaf1e09b57f6664527737669e29 100644
+index 8d31753e888c9587edf90a94c3fb1f23d6fcb56e..5d3604a693c02ae42902c6227dc988f4c933cf68 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt
 +++ b/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt
 @@ -8,7 +8,6 @@ import android.content.ClipData
@@ -4372,6 +4595,112 @@ index 8d31753e888c9587edf90a94c3fb1f23d6fcb56e..e7cdf099f58cfbaf1e09b57f66645277
  
      private val viewModel: MainViewModel by viewModels()
      private val transfers: ProfileTransferViewModel by viewModels()
+@@ -1213,7 +1212,7 @@ private fun MainScreen(
+     if (showPairDialog) {
+         PairDialog(
+             state = pairingState,
+-            onPair = { host, port, code -> viewModel.pair(host, port, code) },
++            onPair = { host, port, code, discover -> viewModel.pair(host, port, code, discover) },
+             onDismiss = {
+                 showPairDialog = false
+                 viewModel.resetPairingState()
+@@ -1432,7 +1431,7 @@ private fun DeviceSearchField(query: String, onQueryChange: (String) -> Unit, on
+ /** No devices yet: what this is for, and the two ways to add one, where the eye already is. */
+ @Composable
+ private fun EmptyDeviceList(onAdd: () -> Unit, onPair: () -> Unit) {
+-    val addLabel = stringResource(R.string.add_device)
++    val pairLabel = stringResource(R.string.pair_new_device)
+     Column(
+         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 24.dp),
+         horizontalAlignment = Alignment.CenterHorizontally,
+@@ -1448,16 +1447,16 @@ private fun EmptyDeviceList(onAdd: () -> Unit, onPair: () -> Unit) {
+             textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+         Spacer(Modifier.height(4.dp))
+         // Named as the bar's + is, which it stands in for while the list is empty.
+-        Button(onClick = onAdd, modifier = Modifier.widthIn(min = 220.dp).heightIn(min = 48.dp)
+-            .semantics { contentDescription = addLabel }) {
++        Button(onClick = onPair, modifier = Modifier.widthIn(min = 220.dp).heightIn(min = 48.dp)
++            .semantics { contentDescription = pairLabel }) {
+             Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+             Spacer(Modifier.width(8.dp))
+-            Text(addLabel)
++            Text(pairLabel)
+         }
+-        OutlinedButton(onClick = onPair, modifier = Modifier.widthIn(min = 220.dp).heightIn(min = 48.dp)) {
++        OutlinedButton(onClick = onAdd, modifier = Modifier.widthIn(min = 220.dp).heightIn(min = 48.dp)) {
+             Icon(Icons.Default.Link, null, Modifier.size(18.dp))
+             Spacer(Modifier.width(8.dp))
+-            Text(stringResource(R.string.pair_new_device))
++            Text(stringResource(R.string.pair_manual_add))
+         }
+     }
+ }
+diff --git a/app/src/main/java/com/scrcpy/remote/ui/MainViewModel.kt b/app/src/main/java/com/scrcpy/remote/ui/MainViewModel.kt
+index 91783cc0ead12ff242bb04e5db58d9e1c3a97c36..31914de0d7d4f838053a4262dff382735d4c1fd3 100644
+--- a/app/src/main/java/com/scrcpy/remote/ui/MainViewModel.kt
++++ b/app/src/main/java/com/scrcpy/remote/ui/MainViewModel.kt
+@@ -380,7 +380,7 @@ class MainViewModel @JvmOverloads constructor(
+      * The host, port and 6-digit code come from Developer options > Wireless debugging >
+      * Pair device with pairing code.
+      */
+-    fun pair(host: String, port: Int, code: String) {
++    fun pair(host: String, port: Int, code: String, discoverConnection: Boolean = false) {
+         // A canceled blocking pairing call may still be unwinding on IO. Do not overlap it.
+         if (pairingJob?.isCompleted == false) {
+             if (pairingJob?.isCancelled == true) {
+@@ -435,10 +435,22 @@ class MainViewModel @JvmOverloads constructor(
+                     }
+                 }
+                 currentCoroutineContext().ensureActive()
++                if (requestId != pairingRequestId) return@launch
++                val connected = if (discoverConnection) runCatching {
++                    saveDiscoveredAfterPairing(host, port)
++                }.getOrElse {
++                    if (it is CancellationException) throw it
++                    Log.w(TAG, "The paired device could not be saved automatically", it)
++                    false
++                } else false
+                 if (requestId == pairingRequestId) {
+-                    _pairingState.value = PairingState.Success(
+-                        getApplication<Application>().getString(R.string.pair_success, host),
+-                    )
++                    val app = getApplication<Application>()
++                    val result = when {
++                        connected -> app.getString(R.string.pair_auto_saved)
++                        discoverConnection -> app.getString(R.string.pair_auto_port_missing)
++                        else -> app.getString(R.string.pair_success, host)
++                    }
++                    _pairingState.value = PairingState.Success(result)
+                 }
+             } catch (e: CancellationException) {
+                 throw e
+@@ -455,6 +467,26 @@ class MainViewModel @JvmOverloads constructor(
+         }
+     }
+ 
++    private suspend fun saveDiscoveredAfterPairing(host: String, pairingPort: Int): Boolean {
++        val app = getApplication<Application>()
++        val result = com.scrcpy.remote.adb.NsdConnectionPortDiscovery(app, 6_000)
++            .resolveConnectionPort(host, pairingPort, enabled = true)
++        val port = (result as? com.scrcpy.remote.adb.ConnectionPortResult.Updated)?.port ?: return false
++        val accepted = withContext(Dispatchers.IO) {
++            val manager = AdbDeviceConnection.create(app).apply {
++                setTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
++                setThrowOnUnauthorised(true)
++            }
++            try { manager.connect(host, port) }
++            finally { runCatching { manager.disconnect() } }
++        }
++        if (!accepted) return false
++        val device = SavedDevice(name = app.getString(R.string.pair_android_device), host = host, port = port)
++        return repository.mutate {
++            if (devices.value.any { it.host == host && it.port == port }) true else saveDevice(device)
++        }
++    }
++
+     private class PairingRejectedException : IOException("The device rejected the pairing request")
+ 
+     fun resetPairingState() {
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
 index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29e990d63a 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
@@ -4624,10 +4953,10 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322baabb6517
+index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1c9d7451b
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1353 @@
+@@ -0,0 +1,1485 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -4642,6 +4971,7 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +import android.graphics.drawable.GradientDrawable
 +import android.graphics.drawable.LayerDrawable
 +import android.graphics.drawable.RippleDrawable
++import android.net.Uri
 +import android.os.PersistableBundle
 +import android.os.Build
 +import android.os.Bundle
@@ -4706,6 +5036,11 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +    private lateinit var operator: RadioButton
 +    private lateinit var assisted: RadioButton
 +    private lateinit var action: Button
++    private lateinit var inviteEntry: Button
++    private lateinit var accountEntry: Button
++    private lateinit var invitePhone: Button
++    private var showAccountForm = false
++    private var pendingInvite: Uri? = null
 +    private lateinit var menu: Button
 +    private lateinit var avatar: ImageButton
 +    private lateinit var servers: Button
@@ -4734,6 +5069,8 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +            ?: if (preferences.enabled || login.getBoolean("receiveRole", false)) AssistRole.DEVICE
 +            else AssistRole.OPERATOR
 +        migrateSession()
++        showAccountForm = savedInstanceState?.getBoolean("accountForm") ?: false
++        pendingInvite = intent.data?.takeUnless { savedInstanceState?.getBoolean("openedInvite") == true }
 +        val layout = LinearLayout(this).apply {
 +            orientation = LinearLayout.VERTICAL
 +            setPadding(dp(20), dp(24), dp(20), dp(24))
@@ -4743,10 +5080,16 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +            gravity = Gravity.CENTER_VERTICAL
 +            orientation = LinearLayout.HORIZONTAL
 +        }
-+        header.addView(label(R.string.app_name, 26f, bold = true).apply {
-+            text = getString(R.string.assist_title, getString(R.string.app_name), BuildConfig.VERSION_NAME)
++        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
++        brand.addView(label(R.string.app_name, 22f, bold = true).apply {
++            text = getString(R.string.app_name)
++            textSize = 22f
 +            ViewCompat.setAccessibilityHeading(this, true)
-+        }, LinearLayout.LayoutParams(0, -2, 1f))
++        })
++        brand.addView(label(R.string.app_name, 13f, tone = R.color.assist_muted).apply {
++            text = BuildConfig.VERSION_NAME
++        })
++        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
 +        avatar = ImageButton(this).apply {
 +            setBackgroundResource(android.R.drawable.list_selector_background)
 +            setPadding(dp(3), dp(3), dp(3), dp(3))
@@ -4769,14 +5112,6 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +        }
 +        header.addView(menu, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
 +        layout.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(20) })
-+        val tools = layout.card()
-+        tools.addView(label(R.string.assist_adb_tools_heading, 14f, bold = true).apply {
-+            ViewCompat.setAccessibilityHeading(this, true)
-+            setPadding(dp(4), 0, 0, dp(6))
-+        })
-+        tools.button(R.string.assist_local_devices) { startActivity(Intent(this, MainActivity::class.java)) }
-+        tools.button(R.string.assist_local_adb_setup, callback = ::showLocalAdbStatus)
-+
 +        modes = layout.card()
 +        modes.addView(label(R.string.assist_mode, 14f, bold = true).apply {
 +            ViewCompat.setAccessibilityHeading(this, true)
@@ -4787,6 +5122,13 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +
 +        val panel = layout.card()
 +        status = label(R.string.assist_login_hint, 14f, tone = R.color.assist_muted).also(panel::addView)
++        inviteEntry = panel.button(R.string.assist_accept_invite, primary = true, callback = ::pasteInvite)
++        accountEntry = panel.button(R.string.assist_enter_account) {
++            showAccountForm = !showAccountForm
++            feedback.visibility = View.GONE
++            render()
++        }
++        invitePhone = panel.button(R.string.assist_invite_phone, callback = ::invitePhone)
 +        servers = panel.button(R.string.assist_choose_server) { chooseServer(servers) }
 +        form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also(panel::addView)
 +        userInput = form.usernameField()
@@ -4800,6 +5142,14 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +            setPadding(0, dp(10), 0, dp(4))
 +        }.also(panel::addView)
 +        action = panel.button(R.string.assist_sign_in, primary = true, callback = ::submit)
++        val tools = layout.card()
++        tools.addView(label(R.string.assist_adb_tools_heading, 14f, bold = true).apply {
++            ViewCompat.setAccessibilityHeading(this, true)
++            setPadding(dp(4), 0, 0, dp(6))
++        })
++        tools.button(R.string.assist_local_devices) { startActivity(Intent(this, MainActivity::class.java)) }
++        tools.button(R.string.assist_local_adb_setup, callback = ::showLocalAdbStatus)
++
 +        listOf(userInput, passwordInput, deviceName).forEach { field ->
 +            field.doAfterTextChanged { field.error = null; feedback.visibility = View.GONE }
 +        }
@@ -4821,10 +5171,18 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +    override fun onResume() {
 +        super.onResume()
 +        render()
++        if (AppLock(this).mode == AppLock.Mode.OFF || AppLock.unlocked) {
++            pendingInvite?.let { uri ->
++                pendingInvite = null
++                showInviteConfirmation(uri)
++            }
++        }
 +    }
 +
 +    override fun onSaveInstanceState(outState: Bundle) {
 +        outState.putString("role", role.name)
++        outState.putBoolean("accountForm", showAccountForm)
++        outState.putBoolean("openedInvite", pendingInvite == null)
 +        super.onSaveInstanceState(outState)
 +    }
 +
@@ -4925,13 +5283,22 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +        operator.isEnabled = !busy && enrolled(AssistRole.OPERATOR)
 +        assisted.isEnabled = !busy && enrolled(AssistRole.DEVICE)
 +        deviceNameRow.visibility = if (registered) View.GONE else View.VISIBLE
-+        form.visibility = if (registered) View.GONE else View.VISIBLE
++        val signingIn = !registered && showAccountForm
++        form.visibility = if (signingIn) View.VISIBLE else View.GONE
++        servers.visibility = form.visibility
++        action.visibility = if (registered || signingIn) View.VISIBLE else View.GONE
++        inviteEntry.visibility = if (!registered && !signingIn) View.VISIBLE else View.GONE
++        accountEntry.visibility = if (!registered) View.VISIBLE else View.GONE
++        accountEntry.setText(if (signingIn) R.string.assist_back_to_start else R.string.assist_enter_account)
++        invitePhone.visibility = if (canAdminister()) View.VISIBLE else View.GONE
++        listOf(inviteEntry, accountEntry, invitePhone).forEach { it.isEnabled = !busy }
 +        status.setText(when {
 +            busy -> R.string.assist_connecting
 +            receive && preferences.enabled -> AvailabilityService.status.value
 +            receive && registered -> R.string.assist_disabled
 +            !receive && registered -> R.string.assist_operator_ready
-+            else -> R.string.assist_login_hint
++            signingIn -> R.string.assist_login_hint
++            else -> R.string.assist_entry_hint
 +        })
 +        action.setText(when {
 +            receive && preferences.enabled -> R.string.assist_disable
@@ -5383,6 +5750,95 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +        val host = server()
 +        val auth = token()
 +        return withContext(Dispatchers.IO) { RelayLogin.request(host, path, data, auth) }
++    }
++
++    private fun invitePhone() = runNetwork {
++        val result = try {
++            accountRequest("devices/invite", JSONObject())
++        } catch (error: LoginException) {
++            if (error.status != 404) throw error
++            message(R.string.assist_invite_unsupported)
++            return@runNetwork
++        }
++        val link = Uri.Builder().scheme("jolufasoft-remote").authority("receive")
++            .appendQueryParameter("relay", server()).appendQueryParameter("invite", result.getString("invite"))
++            .build().toString()
++        AlertDialog.Builder(this).setTitle(R.string.assist_invite_phone)
++            .setMessage(R.string.assist_invite_share_hint)
++            .setNegativeButton(R.string.close, null)
++            .setNeutralButton(R.string.assist_invite_copy) { _, _ ->
++                val clip = ClipData.newPlainText(getString(R.string.assist_accept_invite), link)
++                clip.description.extras = PersistableBundle().apply {
++                    putBoolean("android.content.extra.IS_SENSITIVE", true)
++                }
++                getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
++            }
++            .setPositiveButton(R.string.assist_invite_share) { _, _ ->
++                val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
++                startActivity(Intent.createChooser(share, getString(R.string.assist_invite_share)))
++            }.show()
++    }
++
++    private fun pasteInvite() {
++        val clipboard = getSystemService(ClipboardManager::class.java)
++        val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
++        if (text == null || text.length > 400) {
++            message(R.string.assist_invite_empty)
++            return
++        }
++        showInviteConfirmation(Uri.parse(text.toString().trim()))
++    }
++
++    private fun showInviteConfirmation(uri: Uri) {
++        val host = if (uri.isHierarchical && uri.scheme == "jolufasoft-remote" &&
++            uri.authority == "receive" && uri.encodedPath.isNullOrEmpty() && uri.fragment == null
++        ) RelayLogin.resolveServer(uri.getQueryParameters("relay").singleOrNull().orEmpty()) else ""
++        val code = if (RelayLogin.validServer(host)) uri.getQueryParameters("invite").singleOrNull() else null
++        if (code == null || !Regex("[A-Za-z0-9_-]{43}").matches(code)) {
++            message(R.string.assist_invite_empty)
++            return
++        }
++        if (enrolled(AssistRole.DEVICE)) {
++            message(R.string.assist_invite_already_linked)
++            return
++        }
++        AlertDialog.Builder(this).setTitle(R.string.assist_accept_invite)
++            .setMessage(getString(R.string.assist_invite_confirm, host))
++            .setNegativeButton(android.R.string.cancel, null)
++            .setPositiveButton(R.string.assist_invite_confirm_action) { _, _ -> redeemInvite(host, code) }
++            .show()
++    }
++
++    private fun redeemInvite(host: String, code: String) = runNetwork {
++        val name = Build.MODEL.filter { it.code >= 32 }.trim().take(60).ifBlank { "Android" }
++        val response = try {
++            withContext(Dispatchers.IO) {
++                RelayLogin.request(host, "devices/enroll", JSONObject().put("invite", code)
++                    .put("name", name).put("websocket", RelayLogin.usesWebSocket(host))
++                    .put("publicKey", AssistSsh.publicKey(applicationContext, AssistRole.DEVICE)))
++            }
++        } catch (error: LoginException) {
++            when (error.status) {
++                410 -> message(R.string.assist_invite_expired)
++                404 -> message(R.string.assist_invite_unsupported)
++                else -> throw error
++            }
++            return@runNetwork
++        }
++        val username = account(AssistRole.DEVICE)
++        preferences.save(AssistRole.DEVICE, RelayLogin.profile(response, host, username))
++        val edit = login.edit().putString("lastServer", host).putString("deviceName", name)
++            .putString("server.DEVICE", host).putString("username.DEVICE", username)
++            .putBoolean("receiveRole", true)
++        rememberServer(edit, host)
++        edit.apply()
++        role = AssistRole.DEVICE
++        loadRole()
++        AlertDialog.Builder(this).setTitle(R.string.assist_invite_enrolled)
++            .setMessage(R.string.assist_invite_next)
++            .setNegativeButton(R.string.close, null)
++            .setPositiveButton(R.string.assist_local_adb_setup) { _, _ -> showLocalAdbStatus() }
++            .show()
 +    }
 +
 +    private fun loadAccounts() = runNetwork { showAccounts(accountRequest("accounts", JSONObject())) }
@@ -5895,12 +6351,17 @@ index 0000000000000000000000000000000000000000..9129e4ac60a6c4855ab90c4adcc5322b
 +            isAllCaps = false
 +            setTextColor(getColor(if (primary) R.color.assist_on_accent else R.color.assist_accent))
 +            textSize = 15f
++            stateListAnimator = null
++            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 +            minHeight = dp(48)
 +            setPadding(dp(12), dp(8), dp(12), dp(8))
 +            gravity = Gravity.CENTER
 +            background = RippleDrawable(
 +                ColorStateList.valueOf(getColor(R.color.assist_border)),
-+                shape(if (primary) R.color.assist_accent else R.color.assist_surface), null,
++                shape(
++                    if (primary) R.color.assist_accent else R.color.assist_surface, radius = 16,
++                    border = R.color.assist_border.takeUnless { primary },
++                ), null,
 +            )
 +            setOnClickListener { callback() }
 +            this@button.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -6077,10 +6538,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..fda5d375becb00dc4f62a08889414f90fef9958e
+index 0000000000000000000000000000000000000000..3f976156ccb892dddaa2c14bfff061b8fc1d1b9c
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,285 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -6341,6 +6802,30 @@ index 0000000000000000000000000000000000000000..fda5d375becb00dc4f62a08889414f90
 +    <string name="care_voice_permission">Revisa el permiso de micrófono para enviar voz.</string>
 +    <string name="care_voice_allow">Reproducir notas de voz del teléfono vinculado</string>
 +    <string name="care_voice_incoming">Reproduciendo una nota de voz</string>
++    <string name="pair_auto_help">En el otro Android, abrí Depuración inalámbrica y elegí Vincular con código. Seleccioná aquí el dispositivo que aparezca e ingresá solo su código.</string>
++    <string name="pair_auto_search">Buscando dispositivos con el cuadro de vinculación abierto en esta red Wi-Fi…</string>
++    <string name="pair_android_device">Dispositivo Android</string>
++    <string name="pair_auto_action">Buscar en la red</string>
++    <string name="pair_manual_action">Ingresar dirección manualmente</string>
++    <string name="pair_manual_add">Agregar manualmente</string>
++    <string name="pair_auto_saved">Dispositivo vinculado y guardado. Cerrá este cuadro para abrirlo.</string>
++    <string name="pair_auto_port_missing">El código se aceptó, pero no se pudo confirmar el puerto de conexión. Verificá la depuración inalámbrica y la red del otro Android.</string>
++    <string name="assist_accept_invite">Recibir con invitación</string>
++    <string name="assist_enter_account">Ingresar con mi cuenta</string>
++    <string name="assist_back_to_start">Volver a las opciones de ingreso</string>
++    <string name="assist_invite_phone">Invitar un teléfono</string>
++    <string name="assist_entry_hint">Vinculá este teléfono para recibir asistencia o ingresá con tu cuenta.</string>
++    <string name="assist_invite_unsupported">Este servidor todavía no admite invitaciones. Actualizá el servicio de acceso.</string>
++    <string name="assist_invite_share_hint">Compartí este enlace con el teléfono que querés vincular. Caduca a los 5 minutos y admite un solo uso.</string>
++    <string name="assist_invite_copy">Copiar enlace</string>
++    <string name="assist_invite_share">Compartir enlace</string>
++    <string name="assist_invite_empty">Copiá el enlace completo de invitación y volvé a intentar.</string>
++    <string name="assist_invite_already_linked">Este teléfono ya está vinculado para recibir asistencia.</string>
++    <string name="assist_invite_confirm">¿Querés vincular este teléfono a %1$s para recibir asistencia? Podés detener la asistencia desde la aplicación.</string>
++    <string name="assist_invite_confirm_action">Vincular teléfono</string>
++    <string name="assist_invite_expired">La invitación caducó o ya se usó. Pedí un enlace nuevo.</string>
++    <string name="assist_invite_enrolled">Teléfono vinculado</string>
++    <string name="assist_invite_next">Configurá la depuración inalámbrica de Android para poder activar la asistencia.</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699c463bef82d44bd5fa28efeae3e8ca0a68..2d77dc895949f5a51f03795f8d49345f315c777a 100644
@@ -6669,7 +7154,7 @@ index 967a968b82ef35ff109e1cd70bd9b25b7ace01f2..adfa81c7626a051024ef8c05de6250b4
 +    <string name="audio_codec_recording_hint">Las grabaciones incluyen sonido con AAC. Si usás otro códec, la app te pedirá reconectar con AAC al grabar.</string>
  </resources>
 diff --git a/app/src/main/res/values/release_ui_strings.xml b/app/src/main/res/values/release_ui_strings.xml
-index e1cc81551a1ff780d93cdb38ed10bd1aadd1045b..7a0e33b908c855eab329bf4681b02de70a2dd9c0 100644
+index e1cc81551a1ff780d93cdb38ed10bd1aadd1045b..c40a054e4175d302c4338cfd2962004ce01eb32d 100644
 --- a/app/src/main/res/values/release_ui_strings.xml
 +++ b/app/src/main/res/values/release_ui_strings.xml
 @@ -1,59 +1,59 @@
@@ -6704,7 +7189,7 @@ index e1cc81551a1ff780d93cdb38ed10bd1aadd1045b..7a0e33b908c855eab329bf4681b02de7
 +    <string name="release_setup_step_one">1. En el otro teléfono</string>
 +    <string name="release_setup_step_one_help">Abrí Opciones de desarrollador → Depuración inalámbrica → Vincular con código.</string>
 +    <string name="release_setup_step_two">2. Vinculá y agregá el dispositivo</string>
-+    <string name="release_setup_step_two_help">Ingresá el código y el puerto de vinculación. Después agregá la dirección de conexión que muestra el otro teléfono.</string>
++    <string name="release_setup_step_two_help">Seleccioná el teléfono detectado e ingresá su código. La app busca el puerto de conexión y guarda el perfil cuando se autentica.</string>
 +    <string name="release_legacy_setup">En versiones anteriores de Android, conectá el dispositivo por USB a una computadora, ejecutá adb tcpip 5555 y agregá aquí su dirección. Usá este método solo en una red de confianza, porque esa conexión no está cifrada.</string>
 +    <string name="release_empty_title">Conectá otro Android</string>
 +    <string name="release_empty_body">Agregá un Android autorizado para ver y controlar su pantalla. Los ajustes y la calibración se guardan en cada perfil.</string>
