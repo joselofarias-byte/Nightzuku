@@ -56,6 +56,7 @@ def tap_node(node):
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 def open_home():
+    adb("shell", "am", "force-stop", "com.jolufasoft.remote")
     adb("shell", "am", "start", "-W", "-n",
         "com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity")
 
@@ -76,6 +77,17 @@ def assert_hidden(*labels):
     assert not actual.intersection(labels), actual.intersection(labels)
 
 assert_hidden("Nombre del teléfono", "Recibir con invitación")
+open_home()
+tap("Menú")
+tap("Avisos entre teléfonos")
+shot("14-avisos", "Avisos entre teléfonos")
+open_home()
+tap("Menú")
+tap("Respaldo y restauración")
+shot("12-respaldo", "Respaldo y restauración")
+adb("shell", "input", "keyevent", "4")
+
+open_home()
 tap("Configurar ADB de este teléfono")
 shot("02-configuracion-adb", "Vincular este teléfono")
 wait_for("detecta el puerto automáticamente")
@@ -105,16 +117,6 @@ wait_for("Mapa de ubicación")
 adb("shell", "input", "keyevent", "4")
 tap("Proveedor del mapa")
 shot("11-proveedor-mapa", "Dirección HTTPS del estilo del mapa")
-
-open_home()
-tap("Menú")
-tap("Avisos entre teléfonos")
-shot("14-avisos", "Avisos entre teléfonos")
-open_home()
-tap("Menú")
-tap("Respaldo y restauración")
-shot("12-respaldo", "Respaldo y restauración")
-adb("shell", "input", "keyevent", "4")
 
 # The extra account preview uses sample state on this emulator only.
 if adb("shell", "getprop", "ro.kernel.qemu").strip() != b"1":
