@@ -16,6 +16,7 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 def adb(*args):
     return subprocess.check_output(["adb", *args], timeout=35)
@@ -24,8 +25,8 @@ def tree():
     adb("shell", "uiautomator", "dump", "/sdcard/window.xml")
     return ET.fromstring(adb("exec-out", "cat", "/sdcard/window.xml"))
 
-def wait_for(label):
-    for _ in range(8):
+def wait_for(label, attempts=8):
+    for _ in range(attempts):
         for node in tree().iter("node"):
             if label.casefold() in (node.get("text", "") + node.get("content-desc", "")).casefold():
                 return node
@@ -53,4 +54,44 @@ tap("Menú")
 shot("03-menu", "Herramientas del dispositivo")
 tap("Herramientas del dispositivo")
 shot("04-herramientas", "Verificar conectividad")
+
+# The extra account preview uses sample state on this emulator only.
+if adb("shell", "getprop", "ro.kernel.qemu").strip() != b"1":
+    raise RuntimeError("La vista de prueba de usuarios requiere un emulador.")
+adb("root")
+adb("wait-for-device")
+if adb("shell", "id", "-u").strip() != b"0":
+    raise RuntimeError("El emulador no permite preparar el usuario de muestra.")
+package = "com.jolufasoft.remote"
+owner = adb("shell", "stat", "-c", "%u", "/data/user/0/" + package).decode().strip()
+if not owner.isascii() or not owner.isdigit():
+    raise RuntimeError("No se pudo identificar el usuario Android de la app.")
+adb("shell", "am", "force-stop", package)
+prefs = "/data/user/0/" + package + "/shared_prefs"
+adb("shell", "mkdir", "-p", prefs)
+with TemporaryDirectory() as directory:
+    fixture = Path(directory, "relay_login.xml")
+    fixture.write_text(
+        '<map><string name="server.OPERATOR">capturas.invalid</string>'
+        '<string name="token">token-local-sin-servidor</string>'
+        '<boolean name="singleSession" value="true"/>'
+        '<boolean name="admin" value="true"/></map>',
+        encoding="utf-8",
+    )
+    adb("push", str(fixture), prefs + "/relay_login.xml")
+adb("shell", "chown", "-R", owner + ":" + owner, prefs)
+adb("shell", "chmod", "770", prefs)
+adb("shell", "chmod", "660", prefs + "/relay_login.xml")
+adb("shell", "restorecon", "-R", prefs)
+adb("shell", "am", "start", "-W", "-n", package + "/com.scrcpy.remote.ui.AssistLauncherActivity")
+tap("Menú")
+tap("Agregar usuario")
+shot("05-agregar-usuario", "Agregar usuario")
+
+try:
+    wait_for("Generar contraseña", attempts=1)
+except RuntimeError:
+    adb("shell", "input", "swipe", "540", "1750", "540", "870", "350")
+tap("Generar contraseña")
+shot("06-fortaleza-y-confirmacion", "Seguridad estimada · Alta")
 PY
