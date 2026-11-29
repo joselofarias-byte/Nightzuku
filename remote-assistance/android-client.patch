@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392..6f764c1 100644
+index 6a5a392..da55416 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,8 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -21,8 +21,8 @@ index 6a5a392..6f764c1 100644
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 11
-+        versionName = "1.6.2"
++        versionCode = 12
++        versionName = "1.6.3"
 +        buildConfigField("String", "ASSIST_DEFAULT_SERVER", buildConfigString(assistDefaultServer.get()))
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          buildConfigField("String", "PUBLISHER_NAME", buildConfigString(publisherName))
@@ -92,7 +92,7 @@ index 9bfb72f..a970d47 100644
  
      @Test fun restartingUpdatesTheSameNotificationInsteadOfStackingThem() {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9..8436edd 100644
+index 21f85d9..571daaa 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,8 @@
@@ -114,7 +114,7 @@ index 21f85d9..8436edd 100644
          android:dataExtractionRules="@xml/data_extraction_rules"
          android:enableOnBackInvokedCallback="false"
          tools:targetApi="33"
-@@ -45,35 +48,15 @@
+@@ -45,35 +48,16 @@
          android:supportsRtl="true"
          android:theme="@style/Theme.ScrcpyRemote">
  
@@ -148,12 +148,13 @@ index 21f85d9..8436edd 100644
 -            </intent-filter>
          </activity>
  
++        <activity android:name=".ui.MainActivity" android:exported="false" />
 +        <activity android:name=".ui.AssistLockActivity" android:exported="false" />
 +
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
            screen drops because the button press already went to the device. Predictive back hands
-@@ -92,6 +75,17 @@
+@@ -92,6 +76,17 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -272,10 +273,10 @@ index 0000000..fe75d1a
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt
 new file mode 100644
-index 0000000..61342b9
+index 0000000..d5e1e30
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,184 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
@@ -306,6 +307,7 @@ index 0000000..61342b9
 +    val adbPort: Int,
 +    val tunnelServer: String = "",
 +    val tunnelToken: String = "",
++    val identityRole: AssistRole? = null,
 +) {
 +    fun isValid(): Boolean =
 +        host.length in 1..253 && host.matches(Regex("[A-Za-z0-9][A-Za-z0-9.-]*")) &&
@@ -338,6 +340,7 @@ index 0000000..61342b9
 +            prefs.getInt("$key.adbPort", 5555),
 +            prefs.getString("$key.tunnelServer", "").orEmpty(),
 +            prefs.getString("$key.tunnelToken", "").orEmpty(),
++            prefs.getString("$key.identityRole", null)?.let(AssistRole::valueOf),
 +        )
 +    }
 +
@@ -352,6 +355,7 @@ index 0000000..61342b9
 +            .putInt("$key.adbPort", profile.adbPort)
 +            .putString("$key.tunnelServer", profile.tunnelServer)
 +            .putString("$key.tunnelToken", profile.tunnelToken)
++            .putString("$key.identityRole", profile.identityRole?.name)
 +            .apply()
 +    }
 +}
@@ -398,7 +402,7 @@ index 0000000..61342b9
 +        require(profile.isValid())
 +        val ssh = JSch().apply {
 +            hostKeyRepository = PinnedHostKey(profile.fingerprint)
-+            addIdentity(identity(context, role).path)
++            addIdentity(identity(context, profile.identityRole ?: role).path)
 +        }
 +        return ssh.getSession(profile.user, profile.host, profile.port).apply {
 +            if (profile.tunnelServer.isNotEmpty()) {
@@ -1153,6 +1157,27 @@ index c9ded7d..6c9ac9f 100644
      }
  }
  
+diff --git a/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt
+index 8d31753..e7cdf09 100644
+--- a/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt
++++ b/app/src/main/java/com/scrcpy/remote/ui/MainActivity.kt
+@@ -8,7 +8,6 @@ import android.content.ClipData
+ import android.content.ClipboardManager
+ import android.net.Uri
+ import android.os.Bundle
+-import androidx.activity.ComponentActivity
+ import androidx.activity.compose.setContent
+ import androidx.activity.enableEdgeToEdge
+ import androidx.activity.viewModels
+@@ -165,7 +164,7 @@ import java.nio.ByteBuffer
+ import java.nio.charset.CharacterCodingException
+ import java.nio.charset.CodingErrorAction
+ 
+-class MainActivity : ComponentActivity() {
++class MainActivity : LockProtectedActivity() {
+ 
+     private val viewModel: MainViewModel by viewModels()
+     private val transfers: ProfileTransferViewModel by viewModels()
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
 index b07e364..92418d6 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
@@ -1368,16 +1393,17 @@ index b07e364..92418d6 100644
              onDismissRequest = { confirmLeave = false },
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000..05f4429
+index 0000000..c90f184
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1088 @@
+@@ -0,0 +1,1220 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
 +import android.app.AlertDialog
 +import android.content.ClipData
 +import android.content.ClipboardManager
++import android.content.Intent
 +import android.content.SharedPreferences
 +import android.content.res.ColorStateList
 +import android.graphics.Typeface
@@ -1386,6 +1412,7 @@ index 0000000..05f4429
 +import android.os.PersistableBundle
 +import android.os.Build
 +import android.os.Bundle
++import android.provider.Settings
 +import android.text.InputType
 +import android.text.method.PasswordTransformationMethod
 +import android.view.Gravity
@@ -1432,6 +1459,7 @@ index 0000000..05f4429
 +import kotlinx.coroutines.withContext
 +import org.json.JSONObject
 +import java.security.SecureRandom
++import java.util.Locale
 +
 +class RemoteAssistActivity : LockProtectedActivity() {
 +    private val preferences by lazy { AssistPreferences(this) }
@@ -1439,6 +1467,7 @@ index 0000000..05f4429
 +    private var role = AssistRole.OPERATOR
 +    private var busy = false
 +    private lateinit var form: LinearLayout
++    private lateinit var modes: LinearLayout
 +    private lateinit var operator: RadioButton
 +    private lateinit var assisted: RadioButton
 +    private lateinit var action: Button
@@ -1464,6 +1493,7 @@ index 0000000..05f4429
 +        role = savedInstanceState?.getString("role")?.let(AssistRole::valueOf)
 +            ?: if (preferences.enabled || login.getBoolean("receiveRole", false)) AssistRole.DEVICE
 +            else AssistRole.OPERATOR
++        migrateSession()
 +        val layout = LinearLayout(this).apply {
 +            orientation = LinearLayout.VERTICAL
 +            setPadding(dp(20), dp(24), dp(20), dp(24))
@@ -1499,7 +1529,14 @@ index 0000000..05f4429
 +        }
 +        header.addView(menu, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
 +        layout.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(20) })
-+        val modes = layout.card()
++        val tools = layout.card()
++        tools.button(R.string.assist_local_devices) { startActivity(Intent(this, MainActivity::class.java)) }
++        tools.button(R.string.assist_pair_adb) {
++            startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_PAIRING, true))
++        }
++        tools.button(R.string.assist_check_local_adb, callback = ::showLocalAdbStatus)
++
++        modes = layout.card()
 +        modes.addView(label(R.string.assist_mode, 14f, bold = true).apply {
 +            ViewCompat.setAccessibilityHeading(this, true)
 +            setPadding(dp(4), 0, 0, dp(6))
@@ -1512,7 +1549,7 @@ index 0000000..05f4429
 +        operatorName = panel.button(R.string.assist_operator_name) { editOperatorName() }
 +        servers = panel.button(R.string.assist_choose_server) { chooseServer(servers) }
 +        form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also(panel::addView)
-+        userInput = form.field(R.string.assist_ssh_user, InputType.TYPE_CLASS_TEXT)
++        userInput = form.usernameField()
 +        passwordInput = form.field(R.string.assist_password, PASSWORD_INPUT)
 +        passwordReveal = form.button(R.string.assist_show_password) { setPasswordVisible(!passwordVisible()) }
 +        deviceName = form.field(R.string.assist_device_name, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
@@ -1556,24 +1593,60 @@ index 0000000..05f4429
 +
 +    private fun server(): String = RelayLogin.resolveServer(login.getString("server.${role.name}", "").orEmpty())
 +    private fun token(): String = login.getString("token", "").orEmpty()
-+    private fun enrolled(): Boolean = server().isNotEmpty() &&
-+        if (role == AssistRole.DEVICE) preferences.profile(role).isValid() else token().isNotEmpty()
++
++    private fun enrolled(mode: AssistRole = role): Boolean =
++        !login.getString("server.${mode.name}", "").isNullOrBlank() &&
++            if (mode == AssistRole.DEVICE) preferences.profile(mode).isValid() else token().isNotEmpty()
++
++    private fun migrateSession() {
++        if (!login.getBoolean("singleSession", false)) {
++            val keep = if (enrolled(role)) role else AssistRole.entries.firstOrNull { enrolled(it) }
++            val edit = login.edit().putBoolean("singleSession", true)
++            if (keep != null) {
++                role = keep
++                val other = if (keep == AssistRole.OPERATOR) AssistRole.DEVICE else AssistRole.OPERATOR
++                edit.remove("server.${other.name}")
++                if (keep == AssistRole.OPERATOR) AvailabilityService.stop(this)
++                else edit.remove("token").remove("admin")
++            }
++            edit.apply()
++        }
++        if (!enrolled(role)) role = AssistRole.entries.firstOrNull { enrolled(it) } ?: role
++    }
 +
 +    private fun chooseRole(next: AssistRole) {
-+        if (next == role || busy) return
++        if (next == role || busy || !enrolled(next)) return
++        if (role == AssistRole.DEVICE && preferences.enabled) AvailabilityService.stop(this)
 +        role = next
 +        login.edit().putBoolean("receiveRole", role == AssistRole.DEVICE).apply()
-+        loadRole()
++        render()
 +    }
 +
 +    private fun loadRole() {
 +        updateSelectedServer(RelayLogin.displayServer(server().ifBlank { login.getString("lastServer", "").orEmpty() }))
-+        userInput.setText(login.getString("username.${role.name}", account()))
++        userInput.setText(login.getString("username.${role.name}", "").orEmpty())
 +        passwordInput.setText("")
 +        setPasswordVisible(false)
 +        deviceName.setText(login.getString("deviceName", Build.MODEL))
-+        deviceNameRow.visibility = if (role == AssistRole.DEVICE) View.VISIBLE else View.GONE
 +        render()
++    }
++
++    private fun showLocalAdbStatus() {
++        lifecycleScope.launch {
++            val reachable = withContext(Dispatchers.IO) {
++                AssistSsh.adbAvailable(preferences.profile(AssistRole.DEVICE).adbPort)
++            }
++            AlertDialog.Builder(this@RemoteAssistActivity).setTitle(R.string.assist_check_local_adb)
++                .setMessage(if (reachable) R.string.assist_adb_port_reachable else R.string.assist_adb_port_unreachable)
++                .setPositiveButton(R.string.close, null)
++                .setNeutralButton(R.string.assist_developer_settings) { _, _ ->
++                    try {
++                        startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
++                    } catch (_: android.content.ActivityNotFoundException) {
++                        startActivity(Intent(Settings.ACTION_SETTINGS))
++                    }
++                }.show()
++        }
 +    }
 +
 +    private fun render() {
@@ -1584,7 +1657,11 @@ index 0000000..05f4429
 +        updateMode(assisted, receive)
 +        listOf(servers, avatar, operatorName, userInput, passwordInput, passwordReveal, deviceName)
 +            .forEach { it.isEnabled = !busy }
-+        operatorName.visibility = if (receive) View.VISIBLE else View.GONE
++        modes.visibility = if (registered) View.VISIBLE else View.GONE
++        operator.isEnabled = !busy && enrolled(AssistRole.OPERATOR)
++        assisted.isEnabled = !busy && enrolled(AssistRole.DEVICE)
++        operatorName.visibility = if (receive && registered) View.VISIBLE else View.GONE
++        deviceNameRow.visibility = if (registered) View.GONE else View.VISIBLE
 +        form.visibility = if (registered) View.GONE else View.VISIBLE
 +        status.text = AvailabilityService.statusText(this, when {
 +            busy -> R.string.assist_connecting
@@ -1635,10 +1712,9 @@ index 0000000..05f4429
 +            return
 +        }
 +        val host = selectedServer
-+        val username = userInput.text.toString().trim()
++        val username = normalizeUsername(userInput.text.toString())
 +        val password = passwordInput.text.toString()
-+        val name = deviceName.text.toString().trim()
-+        val selectedRole = role
++        val name = deviceName.text.toString().trim().ifBlank { Build.MODEL }
 +        feedback.visibility = View.GONE
 +        if (!RelayLogin.validServer(host)) {
 +            message(R.string.assist_bad_server)
@@ -1647,7 +1723,7 @@ index 0000000..05f4429
 +        val invalid = listOfNotNull(
 +            (userInput to R.string.assist_bad_username).takeUnless { USERNAME.matches(username) },
 +            (passwordInput to R.string.assist_bad_password).takeUnless { password.length in 1..256 },
-+            (deviceName to R.string.assist_bad_device_name).takeIf { selectedRole == AssistRole.DEVICE && name.length !in 1..60 },
++            (deviceName to R.string.assist_bad_device_name).takeIf { name.codePointCount(0, name.length) !in 1..60 || name.any { it.code < 32 } },
 +        )
 +        if (invalid.isNotEmpty()) {
 +            invalid.forEach { (field, error) -> field.error = getString(error) }
@@ -1657,33 +1733,56 @@ index 0000000..05f4429
 +        ViewCompat.getWindowInsetsController(form)?.hide(WindowInsetsCompat.Type.ime())
 +        setPasswordVisible(false)
 +        runNetwork {
++            val legacyIdentity = if (username == account(AssistRole.DEVICE) ||
++                username == login.getString("username.DEVICE", null)) AssistRole.DEVICE else AssistRole.OPERATOR
 +            val response = withContext(Dispatchers.IO) {
-+                val key = AssistSsh.publicKey(applicationContext, selectedRole)
++                val keys = JSONObject()
++                AssistRole.entries.forEach { mode ->
++                    keys.put(account(mode), AssistSsh.publicKey(applicationContext, mode))
++                }
 +                RelayLogin.request(host, "login", JSONObject()
-+                    .put("username", username).put("password", password).put("name", name).put("publicKey", key)
-+                    .put("role", account(selectedRole)).put("websocket", RelayLogin.usesWebSocket(host)))
++                    .put("username", username).put("password", password).put("name", name)
++                    .put("publicKey", keys.getString(account(legacyIdentity))).put("publicKeys", keys)
++                    .put("websocket", RelayLogin.usesWebSocket(host)))
 +            }
-+            val edit = login.edit().putString("server.${selectedRole.name}", host)
-+                .putString("username.${selectedRole.name}", username).putString("lastServer", host)
++            val grants = response.optJSONObject("permissions")
++            val operatorGrant = if (grants == null) response.takeIf { it.has("token") }
++                else grants.optJSONObject(account(AssistRole.OPERATOR))
++            val deviceGrant = if (grants == null) response.takeUnless { it.has("token") }
++                else grants.optJSONObject(account(AssistRole.DEVICE))
++            val operatorToken = operatorGrant?.getString("token")
++            val deviceProfile = deviceGrant?.let {
++                RelayLogin.profile(it, host, account(AssistRole.DEVICE)).copy(
++                    identityRole = legacyIdentity.takeIf { grants == null },
++                )
++            }
++            check(operatorToken != null || deviceProfile != null)
++            val edit = login.edit().putString("lastServer", host).putString("deviceName", name)
 +            rememberServer(edit, host)
-+            if (selectedRole == AssistRole.DEVICE) {
-+                preferences.save(selectedRole, RelayLogin.profile(response, host, account(selectedRole)))
-+                edit.putString("deviceName", name)
-+            } else {
-+                edit.putString("token", response.getString("token"))
-+                    .putBoolean("admin", response.optBoolean("admin", username == account(selectedRole)))
++            if (deviceProfile != null) {
++                preferences.save(AssistRole.DEVICE, deviceProfile)
++                edit.putString("server.DEVICE", host).putString("username.DEVICE", username)
 +            }
-+            edit.apply()
++            if (operatorGrant != null) {
++                edit.putString("server.OPERATOR", host).putString("username.OPERATOR", username)
++                    .putString("token", operatorToken)
++                    .putString("operatorIdentity", (if (grants == null) legacyIdentity else AssistRole.OPERATOR).name)
++                    .putBoolean("admin", operatorGrant.optBoolean("admin", username == account(AssistRole.OPERATOR)))
++            }
++            if (grants != null && operatorGrant != null && deviceProfile != null) {
++                role = if (login.getBoolean("receiveRole", false)) AssistRole.DEVICE else AssistRole.OPERATOR
++            } else {
++                role = if (operatorGrant != null) AssistRole.OPERATOR else AssistRole.DEVICE
++            }
++            edit.putBoolean("receiveRole", role == AssistRole.DEVICE).apply()
 +            passwordInput.setText("")
-+            if (selectedRole == AssistRole.OPERATOR) showDevices(response)
 +        }
 +    }
 +
 +    private fun logOut() {
-+        if (role == AssistRole.DEVICE) AvailabilityService.stop(this)
-+        val edit = login.edit().remove("server.${role.name}")
-+        if (role == AssistRole.OPERATOR) edit.remove("token").remove("admin")
-+        edit.apply()
++        AvailabilityService.stop(this)
++        login.edit().remove("server.DEVICE").remove("server.OPERATOR")
++            .remove("token").remove("admin").remove("operatorIdentity").apply()
 +        loadRole()
 +    }
 +
@@ -1960,6 +2059,7 @@ index 0000000..05f4429
 +                val port = withContext(Dispatchers.IO) {
 +                    val response = RelayLogin.request(host, "connect", JSONObject().put("id", id), auth)
 +                    val profile: AssistProfile = RelayLogin.profile(response, host, account(AssistRole.OPERATOR), auth)
++                        .copy(identityRole = login.getString("operatorIdentity", null)?.let(AssistRole::valueOf))
 +                    val session = AssistSsh.session(applicationContext, AssistRole.OPERATOR, profile)
 +                    pending = session
 +                    session.connect(12_000)
@@ -2046,6 +2146,7 @@ index 0000000..05f4429
 +        val labels = rows.map { row ->
 +            val roleLabel = when {
 +                row.getBoolean("admin") -> R.string.assist_admin
++                row.getString("role") == BOTH_MODES -> R.string.assist_both_modes
 +                row.getString("role") == account(AssistRole.OPERATOR) -> R.string.assist_operator
 +                else -> R.string.assist_device
 +            }
@@ -2068,6 +2169,8 @@ index 0000000..05f4429
 +        val actions = mutableListOf(
 +            getString(R.string.assist_rename), getString(R.string.assist_change_password), getString(R.string.assist_choose_avatar),
 +        )
++        val bothIndex = if (row.getString("role") != BOTH_MODES) actions.size else -1
++        if (bothIndex >= 0) actions.add(getString(R.string.assist_enable_both_modes))
 +        if (!row.getBoolean("admin")) actions.add(getString(
 +            if (enabled) R.string.assist_disable_account else R.string.assist_enable_account,
 +        ))
@@ -2083,10 +2186,23 @@ index 0000000..05f4429
 +                        updateAvatar()
 +                        loadAccounts()
 +                    }
++                    bothIndex -> confirmBothModes(username, displayName)
 +                    else -> confirmAccountStatus(username, !enabled)
 +                }
 +            }
 +            .setNegativeButton(android.R.string.cancel, null).show()
++    }
++
++    private fun confirmBothModes(username: String, displayName: String) {
++        AlertDialog.Builder(this).setTitle(R.string.assist_enable_both_modes)
++            .setMessage(getString(R.string.assist_confirm_both_modes, displayName))
++            .setNegativeButton(android.R.string.cancel, null)
++            .setPositiveButton(android.R.string.ok) { _, _ ->
++                runNetwork {
++                    accountRequest("accounts/both", JSONObject().put("username", username))
++                    message(R.string.assist_both_modes_saved)
++                }
++            }.show()
 +    }
 +
 +    private fun confirmAccountStatus(username: String, enable: Boolean) {
@@ -2106,18 +2222,22 @@ index 0000000..05f4429
 +            orientation = LinearLayout.VERTICAL
 +            setPadding(dp(20), dp(4), dp(20), dp(12))
 +        }
-+        val username = if (existing == null) content.field(R.string.assist_ssh_user, InputType.TYPE_CLASS_TEXT) else null
++        val username = if (existing == null) content.usernameField() else null
 +        val visibleName = if (existing == null) content.field(R.string.assist_display_name, InputType.TYPE_CLASS_TEXT) else null
 +        var newRole = account(AssistRole.DEVICE)
 +        if (existing == null) {
 +            content.addView(label(R.string.assist_mode, 14f, bold = true).apply { setPadding(0, dp(12), 0, 0) })
 +            val rolePicker = android.widget.RadioGroup(this)
-+            listOf(AssistRole.DEVICE to R.string.assist_device, AssistRole.OPERATOR to R.string.assist_operator).forEach { (role, title) ->
++            listOf(
++                account(AssistRole.DEVICE) to R.string.assist_device,
++                account(AssistRole.OPERATOR) to R.string.assist_operator,
++                BOTH_MODES to R.string.assist_both_modes,
++            ).forEach { (mode, title) ->
 +                rolePicker.addView(RadioButton(this).apply {
 +                    id = View.generateViewId()
 +                    setText(title)
-+                    isChecked = role == AssistRole.DEVICE
-+                    setOnClickListener { newRole = account(role) }
++                    isChecked = mode == newRole
++                    setOnClickListener { newRole = mode }
 +                })
 +            }
 +            content.addView(rolePicker)
@@ -2131,18 +2251,37 @@ index 0000000..05f4429
 +        content.addView(strengthLabel)
 +        val strength = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
 +            max = 3
-+            progressTintList = ColorStateList.valueOf(getColor(R.color.assist_accent))
++            progressBackgroundTintList = ColorStateList.valueOf(getColor(R.color.assist_border))
 +            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 +        }
 +        content.addView(strength, LinearLayout.LayoutParams(-1, dp(12)))
++        val matching = label(R.string.assist_password_mismatch, 14f).apply {
++            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++            visibility = View.GONE
++            setPadding(0, dp(6), 0, 0)
++        }
++        content.addView(matching)
++        fun updateMatch() {
++            val repeated = confirmation.text.toString()
++            val matches = password.text.toString() == repeated
++            matching.visibility = if (repeated.isEmpty()) View.GONE else View.VISIBLE
++            matching.setText(if (matches) R.string.assist_password_match else R.string.assist_password_mismatch)
++            matching.setTextColor(getColor(if (matches) R.color.assist_strength_green else R.color.assist_error))
++        }
 +        password.doAfterTextChanged { value ->
 +            val level = passwordStrength(value?.toString().orEmpty())
-+            strength.progress = level
++            strength.setProgress(level, true)
++            strength.progressTintList = ColorStateList.valueOf(getColor(STRENGTH_COLORS[level]))
 +            strengthLabel.setText(STRENGTH_LABELS[level])
++            strengthLabel.setTextColor(getColor(STRENGTH_COLORS[level]))
 +            password.error = null
 +            confirmation.error = null
++            updateMatch()
 +        }
-+        confirmation.doAfterTextChanged { confirmation.error = null }
++        confirmation.doAfterTextChanged {
++            confirmation.error = null
++            updateMatch()
++        }
 +        content.button(R.string.assist_generate_password) {
 +            val generated = CharArray(22) { GENERATION_CHARS[RANDOM.nextInt(GENERATION_CHARS.length)] }.concatToString()
 +            password.setText(generated)
@@ -2176,23 +2315,26 @@ index 0000000..05f4429
 +            .setNegativeButton(android.R.string.cancel, null).create()
 +        dialog.setOnShowListener {
 +            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-+                val name = existing ?: username!!.text.toString().trim()
++                val name = existing ?: normalizeUsername(username!!.text.toString())
 +                val secret = password.text.toString()
 +                val displayName = visibleName?.text?.toString()?.trim().orEmpty().ifBlank { name }
 +                when {
++                    secret != confirmation.text.toString() -> {
++                        confirmation.requestFocus()
++                        confirmation.error = getString(R.string.assist_password_mismatch)
++                    }
 +                    displayName.codePointCount(0, displayName.length) > 60 || displayName.any { it.code < 32 } ->
 +                        visibleName?.error = getString(R.string.assist_bad_device_name)
 +                    !USERNAME.matches(name) -> username?.error = getString(R.string.assist_bad_username)
 +                    secret.codePointCount(0, secret.length) !in 12..256 ->
 +                        password.error = getString(R.string.assist_new_password_length)
-+                    secret != confirmation.text.toString() -> confirmation.error = getString(R.string.assist_password_mismatch)
 +                    else -> {
 +                        dialog.dismiss()
 +                        val data = JSONObject().put("username", name).put("password", secret)
 +                        if (existing == null) data.put("role", newRole).put("name", displayName)
 +                        runNetwork {
 +                            accountRequest(if (existing == null) "accounts/create" else "accounts/password", data)
-+                            if (name == account(AssistRole.OPERATOR)) logOut()
++                            if (name == login.getString("username.OPERATOR", null)) logOut()
 +                            message(R.string.assist_account_saved)
 +                        }
 +                    }
@@ -2425,6 +2567,15 @@ index 0000000..05f4429
 +        return input
 +    }
 +
++    private fun LinearLayout.usernameField(): EditText =
++        field(R.string.assist_ssh_user, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS).apply {
++            filters = arrayOf(android.text.InputFilter { source, start, end, _, _, _ ->
++                val value = source.subSequence(start, end).toString()
++                val lower = value.lowercase(Locale.ROOT)
++                if (lower == value) null else lower
++            })
++        }
++
 +    private fun passwordVisible(): Boolean = passwordInput.transformationMethod !is PasswordTransformationMethod
 +
 +    private fun setPasswordVisible(visible: Boolean) {
@@ -2437,6 +2588,12 @@ index 0000000..05f4429
 +
 +    companion object {
 +        private const val PASSWORD_INPUT = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
++        private const val BOTH_MODES = "both"
++        private fun normalizeUsername(value: String) = value.trim().lowercase(Locale.ROOT)
++        private val STRENGTH_COLORS = intArrayOf(
++            R.color.assist_muted, R.color.assist_strength_red,
++            R.color.assist_strength_yellow, R.color.assist_strength_green,
++        )
 +        private val USERNAME = Regex("[a-z][a-z0-9_.-]{2,31}")
 +        private val RANDOM = SecureRandom()
 +        private const val GENERATION_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#%+@"
@@ -2514,10 +2671,10 @@ index 0000000..a9b9412
 +</vector>
 diff --git a/app/src/main/res/values-night/assist_colors.xml b/app/src/main/res/values-night/assist_colors.xml
 new file mode 100644
-index 0000000..e77fa21
+index 0000000..2b46770
 --- /dev/null
 +++ b/app/src/main/res/values-night/assist_colors.xml
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,15 @@
 +<resources>
 +    <color name="assist_background">#0D1519</color>
 +    <color name="assist_surface">#172328</color>
@@ -2529,13 +2686,16 @@ index 0000000..e77fa21
 +    <color name="assist_on_accent">#082F28</color>
 +    <color name="assist_selected">#203D38</color>
 +    <color name="assist_error">#FFB4B6</color>
++    <color name="assist_strength_red">#FF837A</color>
++    <color name="assist_strength_yellow">#F6CA53</color>
++    <color name="assist_strength_green">#7FDB98</color>
 +</resources>
 diff --git a/app/src/main/res/values/assist_colors.xml b/app/src/main/res/values/assist_colors.xml
 new file mode 100644
-index 0000000..ad67158
+index 0000000..6a3d935
 --- /dev/null
 +++ b/app/src/main/res/values/assist_colors.xml
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,15 @@
 +<resources>
 +    <color name="assist_background">#F0F5F4</color>
 +    <color name="assist_surface">#FFFFFF</color>
@@ -2547,13 +2707,16 @@ index 0000000..ad67158
 +    <color name="assist_on_accent">#FFFFFF</color>
 +    <color name="assist_selected">#D7F1E9</color>
 +    <color name="assist_error">#A42431</color>
++    <color name="assist_strength_red">#B3261E</color>
++    <color name="assist_strength_yellow">#795700</color>
++    <color name="assist_strength_green">#246738</color>
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000..731e493
+index 0000000..c6b5d78
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,118 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -2616,7 +2779,7 @@ index 0000000..731e493
 +    <string name="assist_copy_password">Copiar contraseña</string>
 +    <string name="assist_save_account">Guardar</string>
 +    <string name="assist_new_password_length">Usa entre 12 y 256 caracteres.</string>
-+    <string name="assist_password_mismatch">Las contraseñas deben coincidir.</string>
++    <string name="assist_password_mismatch">Las contraseñas no coinciden.</string>
 +    <string name="assist_strength_empty">Seguridad estimada</string>
 +    <string name="assist_strength_weak">Seguridad estimada · Baja</string>
 +    <string name="assist_strength_medium">Seguridad estimada · Media</string>
@@ -2660,6 +2823,17 @@ index 0000000..731e493
 +    <string name="assist_avatar_fox">Zorro</string>
 +    <string name="assist_avatar_planet">Planeta</string>
 +    <string name="assist_title">%1$s · %2$s</string>
++    <string name="assist_local_devices">Dispositivos ADB</string>
++    <string name="assist_pair_adb">Emparejar por Wi-Fi</string>
++    <string name="assist_check_local_adb">Comprobar ADB de este teléfono</string>
++    <string name="assist_adb_port_reachable">El puerto ADB local responde. La autorización se comprueba al iniciar una conexión de asistencia.</string>
++    <string name="assist_adb_port_unreachable">El puerto ADB local no responde. Si este teléfono va a recibir asistencia, activa el ADB local en Nightzuku y vuelve a comprobarlo.</string>
++    <string name="assist_developer_settings">Opciones de desarrollador</string>
++    <string name="assist_both_modes">Dar y recibir asistencia</string>
++    <string name="assist_password_match">Las contraseñas coinciden.</string>
++    <string name="assist_enable_both_modes">Habilitar ambos modos</string>
++    <string name="assist_confirm_both_modes">¿Permitir que %1$s pueda controlar otros teléfonos y recibir asistencia?</string>
++    <string name="assist_both_modes_saved">Ambos modos habilitados. Vuelve a iniciar sesión con esa cuenta para activarlos.</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699..2d77dc8 100644
@@ -2674,7 +2848,7 @@ index 1d88699..2d77dc8 100644
      <string name="compact_audio_notice">Audio needs attention. Open more controls.</string>
      <string name="compact_settings_notice">Saved settings are waiting to apply. Open more controls.</string>
 diff --git a/app/src/main/res/values/connection_checkup_strings.xml b/app/src/main/res/values/connection_checkup_strings.xml
-index cdd4ef8..ef4ccc3 100644
+index cdd4ef8..d5c4bb2 100644
 --- a/app/src/main/res/values/connection_checkup_strings.xml
 +++ b/app/src/main/res/values/connection_checkup_strings.xml
 @@ -1,32 +1,32 @@
@@ -2730,7 +2904,7 @@ index cdd4ef8..ef4ccc3 100644
 +    <string name="checkup_action_reach">Comprueba la dirección y que ambos teléfonos estén conectados.</string>
 +    <string name="checkup_action_pair">En el teléfono asistido, abre Depuración inalámbrica y elige Vincular con código.</string>
 +    <string name="checkup_action_authorize">Desbloquea el teléfono asistido y acepta la solicitud de depuración si aparece.</string>
-+    <string name="checkup_action_adb_port">Comprueba que el ADB del teléfono asistido responda y vuelve a conectar.</string>
++    <string name="checkup_action_adb_port">En el teléfono asistido, abre Comprobar ADB, revisa Nightzuku y acepta la autorización de depuración si aparece.</string>
 +    <string name="checkup_action_deploy">Comprueba que el teléfono asistido tenga espacio libre y vuelve a conectar.</string>
 +    <string name="checkup_action_start">Desbloquea el teléfono asistido, mantén la pantalla encendida y vuelve a conectar.</string>
 +    <string name="checkup_action_setting">Cambia el ajuste que rechazó el teléfono, según el detalle, y vuelve a conectar.</string>
@@ -2879,7 +3053,7 @@ index 6066a46..eb624d7 100644
      <string name="session_stay">Stay</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index efd063d..4be6498 100644
+index efd063d..6ed7ebc 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -1,6 +1,6 @@
@@ -2967,7 +3141,7 @@ index efd063d..4be6498 100644
      <string name="error_auth_failed">The device rejected this app\'s ADB key. Accept the \"Allow debugging\" prompt on the target device and try again.</string>
      <string name="error_unreachable">Could not reach %1$s. Check that the device is awake and on this network, and that wireless debugging is still on. Its debugging port changes every time wireless debugging is turned off and on.</string>
 -    <string name="error_connection_lost">The connection to %1$s was lost. Check that the device is awake and on this network, and that wireless debugging is still on. Its debugging port changes every time wireless debugging is turned off and on.</string>
-+    <string name="error_connection_lost">Se perdió la conexión con %1$s. Comprueba que ambos túneles SSH estén abiertos.</string>
++    <string name="error_connection_lost">Se interrumpió la comunicación con %1$s. Revisa en qué paso falló la conexión.</string>
      <string name="error_protocol">The device sent data this app could not read. Close any other scrcpy session on that device and try again; a different scrcpy server version on the device causes this too.</string>
 -    <string name="error_codec">This phone could not decode the stream. Try another video codec or a lower resolution in the device\'s mirroring settings.</string>
 +    <string name="error_codec">Este teléfono no pudo decodificar el vídeo.</string>

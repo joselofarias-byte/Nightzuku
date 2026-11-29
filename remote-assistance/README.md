@@ -1,4 +1,4 @@
-# JolufaSoft Remote 1.6.2
+# JolufaSoft Remote 1.6.3
 
 Instala el APK en ambos teléfonos y selecciona el mismo servidor en los dos. Cada teléfono asistido se registra una vez con usuario, contraseña y un nombre. En el operador, inicia sesión una vez y elige el teléfono de la lista. La aplicación registra automáticamente sus claves SSH y obtiene la huella del servidor mediante HTTPS. Las contraseñas se usan al iniciar sesión. El operador conserva un token y el teléfono asistido conserva su identidad SSH en el almacenamiento privado de la app.
 
@@ -55,3 +55,9 @@ La ayuda breve sobre el uso y los servidores se abre desde **Menú ⋮ → Ayuda
 `bash build-android.sh local` compila explícitamente para pruebas y deja el resultado en `dist/local`.
 
 Para preconfigurar un dominio principal distinto antes de compilar, define `ORG_GRADLE_PROJECT_jremoteDefaultServer` con el nombre completo.
+
+## Inicio de sesión y modos de asistencia
+
+Desde el inicio puedes abrir Dispositivos ADB, emparejar por Wi-Fi y comprobar el puerto ADB local. Inicia sesión una vez. Si tu cuenta tiene permiso para ambos modos, puedes cambiar entre dar y recibir asistencia desde el inicio. Al pasar a Dar asistencia se desactiva la disponibilidad de este teléfono.
+
+El administrador puede asignar ambos modos al crear una cuenta o habilitarlos para una cuenta existente desde sus opciones. Para aplicar el cambio a una sesión abierta, cierra la sesión de esa cuenta y vuelve a iniciarla. Actualiza el relay a la versión de esta rama para habilitar ambos modos. Los relays anteriores siguen admitiendo un modo por cuenta.

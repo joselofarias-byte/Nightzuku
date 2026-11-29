@@ -15,6 +15,7 @@ from pathlib import Path
 
 OPERATOR = "remote-operator-01"
 DEVICE = "remote-device-01"
+BOTH = "both"
 USER_NAME = re.compile(r"[a-z][a-z0-9_.-]{2,31}")
 PASSWORD_ROUNDS = 600_000
 
@@ -104,41 +105,68 @@ class Relay:
         if not hmac.compare_digest(digest, bytes.fromhex(entry["digest"])):
             self.failures[username] = time.monotonic() + 1
             return 401, {}
-        role = entry["role"]
-        if data.get("role", role) != role:
-            return 401, {}
-        key, identity = public_key(data["publicKey"])
-        if role == DEVICE:
+        assigned = entry["role"]
+        permissions = (OPERATOR, DEVICE) if assigned == BOTH else (assigned,)
+        unified = "publicKeys" in data
+        if unified:
+            if "role" in data or not isinstance(data["publicKeys"], dict):
+                return 400, {}
+            roles = permissions
+            keys = {role: public_key(data["publicKeys"][role]) for role in roles}
+            if len({identity for _, identity in keys.values()}) != len(roles):
+                return 400, {}
+        else:
+            requested = data.get("role", assigned)
+            if requested not in permissions:
+                return 401, {}
+            roles = (requested,)
+            keys = {requested: public_key(data["publicKey"])}
+
+        device_data = None
+        if DEVICE in roles:
             name = display_name(data["name"])
+            key, identity = keys[DEVICE]
             devices = self.state["devices"]
-            if identity not in devices:
+            if identity in devices:
+                port = devices[identity]["port"]
+            else:
                 occupied = {r["port"] for r in devices.values()}
                 port = next((p for p in range(27000, 28000) if p not in occupied), None)
                 if port is None:
                     return 409, {}
-                devices[identity] = {"key": key, "port": port}
-            device = devices[identity]
+            device_data = key, identity, port, name
+        if OPERATOR in roles:
+            _, identity = keys[OPERATOR]
+            operators = self.state["operators"]
+            if identity not in operators and len(operators) >= 50:
+                return 409, {}
+
+        grants = {}
+        if device_data is not None:
+            key, identity, port, name = device_data
+            device = self.state["devices"].setdefault(identity, {"key": key, "port": port})
             if device.get("account") != username:
                 device.pop("displayName", None)
             device.update(name=name, account=username, authorized=True)
-            response = self.settings(device["port"])
+            response = self.settings(port)
             if data.get("websocket") is True:
                 token = secrets.token_urlsafe(32)
                 device["token"] = hashlib.sha256(token.encode()).hexdigest()
                 response["tunnelToken"] = token
             else:
                 device.pop("token", None)
-            self.commit()
-            return 200, response
-        operators = self.state["operators"]
-        if identity not in operators and len(operators) >= 50:
-            return 409, {}
-        token = secrets.token_urlsafe(32)
-        operators[identity] = {
-            "key": key, "account": username, "token": hashlib.sha256(token.encode()).hexdigest()
-        }
+            grants[DEVICE] = response
+        if OPERATOR in roles:
+            key, identity = keys[OPERATOR]
+            token = secrets.token_urlsafe(32)
+            self.state["operators"][identity] = {
+                "key": key, "account": username, "token": hashlib.sha256(token.encode()).hexdigest()
+            }
+            grants[OPERATOR] = {
+                "token": token, "admin": username == OPERATOR, "devices": self.list_devices()
+            }
         self.commit()
-        return 200, {"token": token, "admin": username == OPERATOR, "devices": self.list_devices()}
+        return 200, {"permissions": grants} if unified else grants[roles[0]]
 
     def authenticated(self, path, token, data):
         if not token.startswith("Bearer "):
@@ -187,6 +215,10 @@ class Relay:
             if record is None:
                 return 404, {}
             record["name"] = display_name(data.get("name"))
+        elif path == "/accounts/both":
+            if record is None:
+                return 404, {}
+            record["role"] = BOTH
         elif path == "/accounts/status":
             enabled = data.get("enabled")
             if record is None or type(enabled) is not bool or username == OPERATOR:
@@ -200,7 +232,7 @@ class Relay:
                 return 400, {}
             if path == "/accounts/create":
                 role = data.get("role")
-                if role not in (OPERATOR, DEVICE):
+                if role not in (OPERATOR, DEVICE, BOTH):
                     return 400, {}
                 if record is not None or len(self.accounts) >= 1000:
                     return 409, {}
@@ -250,7 +282,7 @@ class Handler(BaseHTTPRequestHandler):
                             status, payload = self.server.relay.login(data)
                         elif path in (
                             "/devices", "/devices/name", "/connect", "/accounts", "/accounts/create",
-                            "/accounts/password", "/accounts/status", "/accounts/name"
+                            "/accounts/password", "/accounts/status", "/accounts/name", "/accounts/both"
                         ):
                             status, payload = self.server.relay.authenticated(
                                 path, self.headers.get("Authorization", ""), data
