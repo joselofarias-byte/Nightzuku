@@ -1,4 +1,4 @@
-# JolufaSoft Remote 0.9.4-beta
+# JolufaSoft Remote 0.9.5-beta
 
 Instala el APK en ambos teléfonos y selecciona el mismo servidor en los dos. Cada teléfono asistido se registra una vez con usuario, contraseña y un nombre. En el operador, inicia sesión una vez y elige el teléfono de la lista. La aplicación registra automáticamente sus claves SSH y obtiene la huella del servidor mediante HTTPS. Las contraseñas se usan al iniciar sesión. El operador conserva un token y el teléfono asistido conserva su identidad SSH en el almacenamiento privado de la app.
 
@@ -11,7 +11,7 @@ El instalador valida Caddy y conserva los otros sitios. La API y el túnel WebSo
 HTTPS en el 443. El SSH del relay también escucha en bucle local y sus cuentas se autentican
 con la llave privada de cada instalación. Los puertos internos de ADB y del relay no se publican.
 
-El selector muestra `remoto.jolufasoft.com` como opción principal. La etiqueta guardada `remoto` se resuelve al dominio completo. En **Menú ⋮ → Configuración de servidores** puedes añadir, editar o quitar dominios personalizados. El selector permanece visible en el inicio antes y después de iniciar sesión. Los dominios se editan desde Configuración de servidores. Para cambiar de servidor con una sesión activa, la app pide confirmar el cierre y exige iniciar sesión en el nuevo destino.
+Los servidores se agregan en Configuración de servidores. En Avisos entre teléfonos se configura el servidor principal y, opcionalmente, un respaldo.
 
 El respaldo **Tailscale · Oracle A1 Hop** usa la ruta privada del mismo Oracle. Un VPS independiente se añade por dominio una vez que tiene su propio relay operativo y cuentas configuradas.
 
@@ -83,3 +83,15 @@ Actualiza `/etc/jremote-login/relay-login.py` con el archivo de esta versión y 
 Para SMS concede el permiso de recepción si el instalador lo permite. Puedes habilitar el acceso a notificaciones de Android como alternativa para los mensajes que la app de SMS publica con contenido compatible. Para llamadas concede el rol de identificación de llamadas y, si quieres incluir los contactos, habilita el permiso de contactos. La vista previa de SMS es opcional.
 
 Los eventos se cifran con AES-GCM y el relay conserva el contenido cifrado en memoria por hasta tres minutos. La recepción consulta el relay cada cinco segundos mientras está en marcha. Si el teléfono de origen pierde la conexión al llegar un evento, es posible que el aviso no se entregue.
+
+## Inicio protegido del dispositivo asistido
+
+Configura un PIN o una contraseña local y registra este equipo para recibir asistencia. En **Inicio del teléfono asistido** elige pantalla simple o solo notificación. Tocar el ícono solicita arrancar el servicio con el perfil ya autorizado. La notificación de servicio permanece visible y su acción **Administración** abre los ajustes protegidos. Con autenticación de Android, el diálogo biométrico se abre automáticamente.
+
+La lista de equipos del operador muestra el estado que reporta el servicio y la hora de la última señal. Tras 45 segundos sin señales, el relay muestra el equipo como desconectado. Actualiza `/etc/jremote-login/relay-login.py` y reinicia `jremote-login.service` para habilitar estos estados. Un perfil anterior con túnel WebSocket puede usar su credencial actual para informar el estado. Si el perfil anterior no tiene credenciales de estado, inicia sesión nuevamente en el teléfono asistido.
+
+## Cuidado y herramientas
+
+El perfil vinculado puede compartir su ubicación, configurar zonas por nombre y radio, indicar aperturas de paquetes seleccionados y mandar un SMS de falta de Internet si lo habilita en ese teléfono. El seguimiento se inicia desde la pantalla y lleva una notificación visible. Mensajes emergentes, alarma e historial requieren la configuración previa en el asistido. El historial consulta hasta seis llamadas recibidas o perdidas o cuatro SMS recibidos de las últimas 48 horas si Android concede el permiso correspondiente. Los mensajes y los registros usan el canal cifrado de avisos. El equipo de destino debe activar la recepción de avisos para ver los resultados del historial.
+
+**Herramientas del dispositivo** verifica la conectividad y permite reiniciar el servicio de asistencia. La restricción de instalaciones requiere que Android tenga JolufaSoft Remote configurado como propietario de dispositivo o perfil. En el control remoto, **Aplicaciones** muestra la memoria disponible que reporta el dispositivo y permite forzar la detención de paquetes de terceros seleccionados.

@@ -63,6 +63,9 @@ class Relay:
                 record.setdefault("account", role)
         self.failures = {}
         self.alerts = {}
+        self.presence_path = directory / "presence.json"
+        self.presence = json.loads(self.presence_path.read_text()) if self.presence_path.exists() else {}
+        self.last_presence_save = 0.0
         self.commit()
 
     def commit(self):
@@ -83,10 +86,39 @@ class Relay:
 
     def list_devices(self):
         return [
-            {"id": key, "name": rec.get("displayName", rec["name"])}
+            {"id": key, "name": rec.get("displayName", rec["name"]), **self.device_status(key)}
             for key, rec in self.state["devices"].items()
             if rec.get("authorized", True) and self.accounts.get(rec["account"], {}).get("enabled")
         ]
+
+    def device_status(self, identity):
+        last = self.presence.get(identity)
+        if not last:
+            return {"status": "unknown"}
+        seen = last["lastSeen"]
+        online = 0 <= int(time.time()) - seen <= 45
+        return {"status": last["status"] if online else "offline",
+                "lastSeen": seen, "lastStatus": last["status"]}
+
+    def heartbeat(self, token, data):
+        if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", token):
+            return 403, {}
+        status = data.get("status")
+        if status not in ("ready", "connecting", "adb", "network", "notification", "paused", "error"):
+            return 400, {}
+        digest = hashlib.sha256(token[7:].encode()).hexdigest()
+        for identity, record in self.state["devices"].items():
+            caps = (record.get("presenceToken", ""), record.get("token", ""))
+            if (record.get("authorized", True) and self.accounts.get(record["account"], {}).get("enabled")
+                    and any(hmac.compare_digest(digest, cap) for cap in caps)):
+                previous_status = self.presence.get(identity, {}).get("status")
+                self.presence[identity] = {"status": status, "lastSeen": int(time.time())}
+                now = time.monotonic()
+                if status != previous_status or now - self.last_presence_save >= 60:
+                    atomic(self.presence_path, json.dumps(self.presence))
+                    self.last_presence_save = now
+                return 200, {}
+        return 403, {}
 
     def login(self, data):
         username = data.get("username")
@@ -150,6 +182,10 @@ class Relay:
                 device.pop("displayName", None)
             device.update(name=name, account=username, authorized=True)
             response = self.settings(port)
+            self.presence.pop(identity, None)
+            presence_token = secrets.token_urlsafe(32)
+            device["presenceToken"] = hashlib.sha256(presence_token.encode()).hexdigest()
+            response["presenceToken"] = presence_token
             if data.get("websocket") is True:
                 token = secrets.token_urlsafe(32)
                 device["token"] = hashlib.sha256(token.encode()).hexdigest()
@@ -314,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
                     with self.server.state_lock:
                         if path == "/login":
                             status, payload = self.server.relay.login(data)
+                        elif path == "/devices/heartbeat":
+                            status, payload = self.server.relay.heartbeat(self.headers.get("Authorization", ""), data)
                         elif path in ("/alerts/publish", "/alerts/poll"):
                             status, payload = self.server.relay.alert(path, self.headers.get("Authorization", ""), data)
                         elif path in (
