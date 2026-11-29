@@ -105,3 +105,9 @@ Si se cierra el seguimiento de cuidado, al volver a tocar el ícono se reanuda c
 ### Mapa de la última posición
 
 **Ver última ubicación en el mapa** dibuja la última posición, su precisión y hasta las ocho zonas recibidas más cercanas. El mapa usa MapLibre Native y OpenFreeMap de forma predeterminada. Puedes cambiar la URL HTTPS del estilo en **Proveedor del mapa** o apuntarla a un proveedor propio. La URL del mapa se conserva en el archivo de respaldo. El renderizador de mapa consulta al proveedor por las teselas del área visible. La recepción cifrada de las coordenadas sigue funcionando por el relay configurado.
+
+### Versión y actualización remota
+
+El título, la pantalla simple y la notificación visible muestran la versión de JolufaSoft Remote. Con el relay actualizado, la lista del controlador muestra también la versión que reportó el dispositivo asistido.
+
+Desde una sesión autorizada entra en **Aplicaciones → Actualizar JolufaSoft Remote** y elige el APK firmado con el certificado permanente. El controlador verifica el paquete y el certificado antes de ofrecerlo. Se instala con la opción de reemplazo de Android y el sistema verifica la firma de la instalación existente. La sesión puede interrumpirse durante el reemplazo. El teléfono intenta restablecer el servicio si ya estaba configurado y conserva los permisos. Si el túnel no puede recuperarse, abre el ícono en el asistido. Vuelve a la lista del controlador para ver el nuevo estado y versión.

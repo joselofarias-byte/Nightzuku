@@ -98,12 +98,15 @@ class Relay:
         seen = last["lastSeen"]
         online = 0 <= int(time.time()) - seen <= 45
         return {"status": last["status"] if online else "offline",
-                "lastSeen": seen, "lastStatus": last["status"]}
+                "lastSeen": seen, "lastStatus": last["status"], "version": last.get("version", "")}
 
     def heartbeat(self, token, data):
         if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", token):
             return 403, {}
         status = data.get("status")
+        version = data.get("version", "")
+        if not isinstance(version, str) or version and not re.fullmatch(r"[0-9][a-zA-Z0-9.+-]{0,31}", version):
+            return 400, {}
         if status not in ("ready", "connecting", "adb", "network", "notification", "paused", "error"):
             return 400, {}
         digest = hashlib.sha256(token[7:].encode()).hexdigest()
@@ -111,10 +114,11 @@ class Relay:
             caps = (record.get("presenceToken", ""), record.get("token", ""))
             if (record.get("authorized", True) and self.accounts.get(record["account"], {}).get("enabled")
                     and any(hmac.compare_digest(digest, cap) for cap in caps)):
-                previous_status = self.presence.get(identity, {}).get("status")
-                self.presence[identity] = {"status": status, "lastSeen": int(time.time())}
+                previous = self.presence.get(identity, {})
+                reported = version or previous.get("version", "")
+                self.presence[identity] = {"status": status, "lastSeen": int(time.time()), "version": reported}
                 now = time.monotonic()
-                if status != previous_status or now - self.last_presence_save >= 60:
+                if status != previous.get("status") or reported != previous.get("version") or now - self.last_presence_save >= 60:
                     atomic(self.presence_path, json.dumps(self.presence))
                     self.last_presence_save = now
                 return 200, {}

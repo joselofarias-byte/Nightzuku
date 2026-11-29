@@ -91,7 +91,7 @@ index 9bfb72f..a970d47 100644
  
      @Test fun restartingUpdatesTheSameNotificationInsteadOfStackingThem() {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9..357d32b 100644
+index 21f85d9..57ecd34 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,21 @@
@@ -193,7 +193,7 @@ index 21f85d9..357d32b 100644
  
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
-@@ -92,6 +118,22 @@
+@@ -92,6 +118,23 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -210,6 +210,7 @@ index 21f85d9..357d32b 100644
 +        <receiver android:name=".assist.AssistanceBootReceiver" android:exported="false">
 +            <intent-filter>
 +                <action android:name="android.intent.action.BOOT_COMPLETED" />
++                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
 +            </intent-filter>
 +        </receiver>
 +
@@ -2267,10 +2268,10 @@ index 0000000..22fcef2
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
 new file mode 100644
-index 0000000..7777aba
+index 0000000..cb8da84
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,192 @@
 +package com.scrcpy.remote.assist
 +
 +import android.app.Notification
@@ -2390,7 +2391,8 @@ index 0000000..7777aba
 +            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 +        return Notification.Builder(this, CHANNEL_ID)
 +            .setSmallIcon(android.R.drawable.stat_sys_upload)
-+            .setContentTitle(getString(R.string.assist_notification_title))
++            .setContentTitle(getString(R.string.assist_title, getString(R.string.app_name),
++                com.scrcpy.remote.BuildConfig.VERSION_NAME))
 +            .setContentText(getString(state))
 +            .setContentIntent(open)
 +            .addAction(Notification.Action.Builder(null, getString(R.string.assist_administrator),
@@ -2441,7 +2443,7 @@ index 0000000..7777aba
 +
 +class AssistanceBootReceiver : BroadcastReceiver() {
 +    override fun onReceive(context: Context, intent: Intent) {
-+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
++        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
 +        runCatching { com.scrcpy.remote.alerts.AlertDeliveryService.update(context) }
 +        if (AssistPreferences(context).enabled && AvailabilityService.canNotify(context)) {
 +            runCatching { AvailabilityService.start(context) }
@@ -2464,7 +2466,7 @@ index 0000000..7777aba
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt b/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt
 new file mode 100644
-index 0000000..8bf1705
+index 0000000..edff895
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt
 @@ -0,0 +1,35 @@
@@ -2493,7 +2495,7 @@ index 0000000..8bf1705
 +        val token = profile.presenceToken.ifBlank { profile.tunnelToken }
 +        if (!RelayLogin.validServer(address) || token.isBlank()) return
 +        runCatching {
-+            RelayLogin.request(address, "devices/heartbeat", JSONObject().put("status", state), token, 3_000)
++            RelayLogin.request(address, "devices/heartbeat", JSONObject().put("status", state).put("version", com.scrcpy.remote.BuildConfig.VERSION_NAME), token, 3_000)
 +        }
 +    }
 +
@@ -3014,6 +3016,33 @@ index 4f22c27..01ccdbf 100644
      }
  
      /**
+diff --git a/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt b/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt
+index 4b0b2c2..c6b9bc9 100644
+--- a/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt
++++ b/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt
+@@ -59,6 +59,22 @@ data class ApkDetails(
+             )
+         }
+ 
++        /** Local preflight for the permanent release track. Android verifies the update again on-device. */
++        @Suppress("DEPRECATION")
++        fun verifiesJolufaRelease(context: Context, file: File): Boolean = runCatching {
++            val manager = context.packageManager
++            val signatures = if (Build.VERSION.SDK_INT >= 28) {
++                manager.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)
++                    ?.signingInfo?.apkContentsSigners
++            } else {
++                manager.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNATURES)?.signatures
++            }
++            val signature = signatures?.singleOrNull() ?: return@runCatching false
++            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
++                .joinToString("") { "%02x".format(it) }
++            hash == "d47757640fd2c3252b6b3f5c5e9824f285316ef337227c9a44f048b1bbfb539d"
++        }.getOrDefault(false)
++
+         private fun archiveInfo(manager: PackageManager, path: String): PackageInfo? =
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                 manager.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0))
 diff --git a/app/src/main/java/com/scrcpy/remote/session/DeviceAppActions.kt b/app/src/main/java/com/scrcpy/remote/session/DeviceAppActions.kt
 new file mode 100644
 index 0000000..1ededb5
@@ -3155,7 +3184,7 @@ index e10e3bc..488af26 100644
           * Starting a foreground service is rejected once the app is already in the cached state,
           * so callers must invoke this while the Activity is still stopping rather than after.
 diff --git a/app/src/main/java/com/scrcpy/remote/session/MirrorViewModel.kt b/app/src/main/java/com/scrcpy/remote/session/MirrorViewModel.kt
-index bedc9cd..7e21326 100644
+index bedc9cd..fe0b2b7 100644
 --- a/app/src/main/java/com/scrcpy/remote/session/MirrorViewModel.kt
 +++ b/app/src/main/java/com/scrcpy/remote/session/MirrorViewModel.kt
 @@ -187,6 +187,8 @@ data class DeviceAppsState(
@@ -3185,7 +3214,42 @@ index bedc9cd..7e21326 100644
                  },
                  onFailure = { error ->
                      Log.w(TAG, "Listing device apps failed", error)
-@@ -2182,6 +2184,53 @@ class MirrorViewModel @JvmOverloads constructor(
+@@ -1819,8 +1821,9 @@ class MirrorViewModel @JvmOverloads constructor(
+     }
+ 
+     /** The user picked a file to install from the device's app list. */
+-    fun installPickedApp(uri: android.net.Uri) {
+-        prepareAppOffer(uri, details = null, canCopy = false, local = null, onFinished = {})
++    fun installPickedApp(uri: android.net.Uri, updateJolufa: Boolean = false) {
++        prepareAppOffer(uri, details = null, canCopy = false, local = null,
++            requireJolufaRelease = updateJolufa, onFinished = {})
+     }
+ 
+     /**
+@@ -1836,6 +1839,7 @@ class MirrorViewModel @JvmOverloads constructor(
+         details: FileTransfers.Details?,
+         canCopy: Boolean,
+         local: java.io.File?,
++        requireJolufaRelease: Boolean = false,
+         onFinished: () -> Unit,
+     ) {
+         endAppOffer()
+@@ -1882,6 +1886,14 @@ class MirrorViewModel @JvmOverloads constructor(
+                 }
+                 val single = withContext(Dispatchers.IO) { ApkDetails.read(context, file, iconSize) }
+                 if (serial != appOfferSerial) return@launch
++                if (requireJolufaRelease) {
++                    val verified = single?.packageName == "com.jolufasoft.remote" &&
++                        withContext(Dispatchers.IO) { ApkDetails.verifiesJolufaRelease(context, file) }
++                    if (!verified) {
++                        refuseAppOffer(serial, context.getString(R.string.apps_update_invalid))
++                        return@launch
++                    }
++                }
+                 // A file Android reads as one app is one, whatever else it holds; anything else may
+                 // be several that install together.
+                 val bundle = if (single != null) null else withContext(Dispatchers.IO) { AppBundle.read(file, described.name) }
+@@ -2182,6 +2194,53 @@ class MirrorViewModel @JvmOverloads constructor(
       * uninstall marks the app list for reloading: only the device's question decides whether the
       * app is still there.
       */
@@ -3241,7 +3305,7 @@ index bedc9cd..7e21326 100644
  
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 new file mode 100644
-index 0000000..7b9621f
+index 0000000..018c977
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 @@ -0,0 +1,107 @@
@@ -3317,7 +3381,7 @@ index 0000000..7b9621f
 +            setBackgroundColor(getColor(R.color.assist_background))
 +        }
 +        view.addView(TextView(this).apply {
-+            setText(R.string.app_name)
++            text = getString(R.string.assist_title, getString(R.string.app_name), com.scrcpy.remote.BuildConfig.VERSION_NAME)
 +            setTextColor(getColor(R.color.assist_text))
 +            textSize = 24f
 +            gravity = Gravity.CENTER
@@ -3554,7 +3618,7 @@ index 0000000..fded81e
 +        else getString(R.string.assist_wrong_local_secret)
 +    }
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/DeviceAppsDialog.kt b/app/src/main/java/com/scrcpy/remote/ui/DeviceAppsDialog.kt
-index 889a095..a99a600 100644
+index 889a095..eec9a80 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/DeviceAppsDialog.kt
 +++ b/app/src/main/java/com/scrcpy/remote/ui/DeviceAppsDialog.kt
 @@ -50,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
@@ -3566,12 +3630,13 @@ index 889a095..a99a600 100644
  import com.scrcpy.remote.session.DeviceAppPages
  import com.scrcpy.remote.session.DeviceAppsState
  
-@@ -77,11 +79,25 @@ internal fun DeviceAppsDialog(
+@@ -77,11 +79,26 @@ internal fun DeviceAppsDialog(
      onInstall: (() -> Unit)? = null,
      /** Null when the session cannot show the device's own pages; see [DeviceAppPages.availableFor]. */
      onAppPage: ((DeviceApp, DeviceAppPages.Page) -> Unit)? = null,
 +    onManage: ((DeviceApp, DeviceAppAction) -> Unit)? = null,
 +    onMemory: (() -> Unit)? = null,
++    onUpdate: (() -> Unit)? = null,
  ) {
      // Saved with the dialog: `showApps` survives rotation and process death, so resetting the
      // filter here would silently discard what the user had typed.
@@ -3592,7 +3657,7 @@ index 889a095..a99a600 100644
  
      AlertDialog(
          onDismissRequest = onDismiss,
-@@ -90,7 +106,7 @@ internal fun DeviceAppsDialog(
+@@ -90,7 +107,7 @@ internal fun DeviceAppsDialog(
                  Text(stringResource(R.string.apps_title), Modifier.weight(1f))
                  // The list is the device's answer when it was asked. Changes made on the device
                  // itself, such as an app installed from its store, appear when it is asked again.
@@ -3601,19 +3666,22 @@ index 889a095..a99a600 100644
                      IconButton(onClick = onRetry, modifier = Modifier.size(48.dp)) {
                          Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.apps_refresh))
                      }
-@@ -99,6 +115,11 @@ internal fun DeviceAppsDialog(
+@@ -99,6 +116,14 @@ internal fun DeviceAppsDialog(
          },
          text = {
              Column(Modifier.fillMaxWidth()) {
 +                state.actionResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
 +                if (state.applyingAction) Text(stringResource(R.string.apps_action_pending))
++                if (onUpdate != null) TextButton(onClick = onUpdate, enabled = !state.loading && !state.applyingAction) {
++                    Text(stringResource(R.string.apps_update_remote))
++                }
 +                if (onMemory != null) TextButton(onClick = onMemory, enabled = !state.loading && !state.applyingAction) {
 +                    Text(stringResource(R.string.apps_memory))
 +                }
                  // A refresh that failed keeps the list it had, with the reason above it.
                  if (state.loaded && state.error != null) {
                      Text(state.error, style = MaterialTheme.typography.bodySmall,
-@@ -158,6 +179,8 @@ internal fun DeviceAppsDialog(
+@@ -158,6 +183,8 @@ internal fun DeviceAppsDialog(
                                  itemsIndexed(visible, key = { index, app -> "$index-${app.packageName}" }) { _, app ->
                                      AppRow(
                                          app = app,
@@ -3622,7 +3690,7 @@ index 889a095..a99a600 100644
                                          onOpen = { onLaunch(app, false) },
                                          onRestart = { onLaunch(app, true) },
                                          onAppPage = onAppPage?.let { open -> { page -> open(app, page) } },
-@@ -193,6 +216,7 @@ private fun AppRow(
+@@ -193,6 +220,7 @@ private fun AppRow(
      onOpen: () -> Unit,
      onRestart: () -> Unit,
      onAppPage: ((DeviceAppPages.Page) -> Unit)?,
@@ -3630,7 +3698,7 @@ index 889a095..a99a600 100644
  ) {
      var menuOpen by remember { mutableStateOf(false) }
      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-@@ -202,7 +226,7 @@ private fun AppRow(
+@@ -202,7 +230,7 @@ private fun AppRow(
              Modifier
                  .weight(1f)
                  .heightIn(min = 56.dp)
@@ -3639,7 +3707,7 @@ index 889a095..a99a600 100644
                  .padding(horizontal = 8.dp, vertical = 8.dp),
              verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
          ) {
-@@ -220,6 +244,8 @@ private fun AppRow(
+@@ -220,6 +248,8 @@ private fun AppRow(
                      overflow = TextOverflow.Ellipsis,
                  )
                  if (app.system) SystemTag()
@@ -3648,7 +3716,7 @@ index 889a095..a99a600 100644
              }
              Text(
                  wrappablePackageName(app.packageName),
-@@ -237,11 +263,17 @@ private fun AppRow(
+@@ -237,11 +267,17 @@ private fun AppRow(
              }
              DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                  // Restarting a frozen app remotely otherwise means walking the device's own Settings.
@@ -3759,7 +3827,7 @@ index 8d31753..e7cdf09 100644
      private val viewModel: MainViewModel by viewModels()
      private val transfers: ProfileTransferViewModel by viewModels()
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
-index b07e364..385a687 100644
+index b07e364..6f038ae 100644
 --- a/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
 +++ b/app/src/main/java/com/scrcpy/remote/ui/MirrorActivity.kt
 @@ -1,6 +1,8 @@
@@ -3787,7 +3855,19 @@ index b07e364..385a687 100644
  
      private val viewModel: MirrorViewModel by viewModels()
      private val screenshots: ScreenshotViewModel by viewModels()
-@@ -256,6 +257,10 @@ class MirrorActivity : ComponentActivity() {
+@@ -185,6 +186,11 @@ class MirrorActivity : ComponentActivity() {
+         if (uri == null) viewModel.onFilePickerCancelled() else viewModel.installPickedApp(uri)
+     }
+ 
++    private val pickJolufaUpdate = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
++        documentPickerOpen = false
++        if (uri == null) viewModel.onFilePickerCancelled() else viewModel.installPickedApp(uri, updateJolufa = true)
++    }
++
+     /** Opens [launcher] with the hold claimed while this app is still in front. */
+     private fun openDocumentPicker(launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>, types: Array<String>) {
+         if (!canUseSessionTools()) return
+@@ -256,6 +262,10 @@ class MirrorActivity : ComponentActivity() {
      internal fun requestCameraPictureInPicture(
          enterMode: (PictureInPictureParams) -> Boolean = { enterPictureInPictureMode(it) },
      ): Boolean {
@@ -3798,7 +3878,7 @@ index b07e364..385a687 100644
          pipBlocked()?.let {
              reportPipBlocked(it)
              return false
-@@ -480,7 +485,8 @@ class MirrorActivity : ComponentActivity() {
+@@ -480,7 +490,8 @@ class MirrorActivity : ComponentActivity() {
  
          val host = intent.getStringExtra(EXTRA_HOST).orEmpty()
          val port = intent.getIntExtra(EXTRA_PORT, DEFAULT_PORT)
@@ -3808,7 +3888,7 @@ index b07e364..385a687 100644
              finish()
              return
          }
-@@ -500,7 +506,18 @@ class MirrorActivity : ComponentActivity() {
+@@ -500,7 +511,18 @@ class MirrorActivity : ComponentActivity() {
          // whatever this device would otherwise use, and only for this session: nothing here is
          // written back, so the saved profile is untouched when the session ends.
          val linkRequest = LinkRequest.from(intent)
@@ -3828,7 +3908,7 @@ index b07e364..385a687 100644
          // A recreated recording offer must not revive a session the user explicitly ended.
          if (!exitAfterRecording) {
              viewModel.connect(host, port, settingsFor(initialSettings), allowPortDiscovery = savedDeviceId != null,
-@@ -553,12 +570,6 @@ class MirrorActivity : ComponentActivity() {
+@@ -553,12 +575,6 @@ class MirrorActivity : ComponentActivity() {
                  if (failures != failureBaseline) viewModel.reportBackgroundSessionUnavailable()
              }
          }
@@ -3841,7 +3921,7 @@ index b07e364..385a687 100644
          lifecycleScope.launch {
              // Finishing was deferred because a recording or screenshot was still being kept; once
              // nothing the user asked to keep is in flight there is nothing left to stay for.
-@@ -593,12 +604,6 @@ class MirrorActivity : ComponentActivity() {
+@@ -593,12 +609,6 @@ class MirrorActivity : ComponentActivity() {
                          onRequestCameraPip = { requestCameraPictureInPicture() },
                          onPipStateChanged = ::reconcileCameraPip,
                          onShareArtefact = ::launchArtefactShare,
@@ -3854,7 +3934,15 @@ index b07e364..385a687 100644
                          onSaveRecording = { name ->
                              if (canUseSessionTools()) {
                                  documentPickerOpen = true
-@@ -772,6 +777,7 @@ class MirrorActivity : ComponentActivity() {
+@@ -613,6 +623,7 @@ class MirrorActivity : ComponentActivity() {
+                         onPickAppToInstall = {
+                             openDocumentPicker(pickAppToInstall, APP_PICKER_TYPES)
+                         },
++                        onPickJolufaUpdate = { openDocumentPicker(pickJolufaUpdate, APP_PICKER_TYPES) },
+                         onSurfaceBound = { view, attached ->
+                             if (attached) screenshotSurface = view
+                             else if (screenshotSurface === view) screenshotSurface = null
+@@ -772,6 +783,7 @@ class MirrorActivity : ComponentActivity() {
          super.onDestroy()
          if (isFinishing) {
              viewModel.disconnect()
@@ -3862,7 +3950,7 @@ index b07e364..385a687 100644
              MirrorSessionService.stop(this)
          }
      }
-@@ -861,8 +867,6 @@ private fun MirrorScreen(
+@@ -861,11 +873,10 @@ private fun MirrorScreen(
      onRequestCameraPip: () -> Unit,
      onPipStateChanged: () -> Unit,
      onShareArtefact: (Intent) -> Boolean,
@@ -3871,7 +3959,11 @@ index b07e364..385a687 100644
      onSaveRecording: (String) -> Unit,
      onPickFileToSend: () -> Unit,
      onPickAppToInstall: () -> Unit,
-@@ -903,12 +907,7 @@ private fun MirrorScreen(
++    onPickJolufaUpdate: () -> Unit,
+     onSurfaceBound: (SurfaceView, Boolean) -> Unit,
+     onLocalTypingChanged: (Boolean) -> Unit,
+     onDisconnect: () -> Unit,
+@@ -903,12 +914,7 @@ private fun MirrorScreen(
      val recordingSaveInProgress by viewModel.recordingSaveInProgress.collectAsState()
      val desktopResizing by viewModel.desktopResizing.collectAsState()
      val finishedRecording by viewModel.finishedRecording.collectAsState()
@@ -3884,7 +3976,7 @@ index b07e364..385a687 100644
      val shareUnavailable = stringResource(R.string.artefact_share_failed)
      val capture by screenshots.state.collectAsState()
      val defaults by repository.settings.collectAsState()
-@@ -975,7 +974,7 @@ private fun MirrorScreen(
+@@ -975,7 +981,7 @@ private fun MirrorScreen(
      var confirmApplySettings by rememberSaveable { mutableStateOf(false) }
      val dialogOpen = showApps || showEncoders || showAudioEncoders || showDisplays ||
          showCameras || showDetails || confirmLeave || showDeviceSettings ||
@@ -3893,7 +3985,7 @@ index b07e364..385a687 100644
          appOffer != null || installOutcome != null
      val pipWorkPending = recording || finishedRecording != null || recordingSaveInProgress ||
          transfer.running || transferHold || capture.busy || capture.pendingToken != null ||
-@@ -1076,8 +1075,7 @@ private fun MirrorScreen(
+@@ -1076,8 +1082,7 @@ private fun MirrorScreen(
              onRetry = viewModel::reconnect,
              onRepair = {
                  // The pairing dialog lives on the device list.
@@ -3903,7 +3995,7 @@ index b07e364..385a687 100644
                      .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                  onDisconnect()
              },
-@@ -1187,22 +1185,10 @@ private fun MirrorScreen(
+@@ -1187,22 +1192,10 @@ private fun MirrorScreen(
                      calibrationOverridesDefaults = calibrationOverride != null,
                      onUseGlobalCalibration = { updateCalibration(null) },
                      screenshotBusy = capture.busy,
@@ -3928,7 +4020,7 @@ index b07e364..385a687 100644
                      onDeviceSettings = if (savedDevice != null) ({
                          if (canUseSessionTools()) showDeviceSettings = true
                      }) else null,
-@@ -1212,7 +1198,7 @@ private fun MirrorScreen(
+@@ -1212,7 +1205,7 @@ private fun MirrorScreen(
                      sendFileBusy = transfer.running,
                      onOpenEncoders = { if (canUseSessionTools()) showEncoders = true },
                      onOpenDisplays = { if (canUseSessionTools()) showDisplays = true },
@@ -3937,7 +4029,7 @@ index b07e364..385a687 100644
                      onStreamChoices = { if (canUseSessionTools()) showStreamChoices = true },
                      cameraSession = activeSettings?.camera != null,
                      cameraTorchOn = cameraTorchOn,
-@@ -1229,7 +1215,7 @@ private fun MirrorScreen(
+@@ -1229,7 +1222,7 @@ private fun MirrorScreen(
                          viewZoom = (viewZoom / 2f).coerceAtLeast(1f)
                      },
                      onViewZoomReset = { viewZoom = 1f },
@@ -3946,7 +4038,7 @@ index b07e364..385a687 100644
                      onCameraPip = if (pipSupported && activeSettings?.camera != null)
                          onRequestCameraPip else null,
                      cameraPipBlocked = pipWorkPending || dialogOpen,
-@@ -1373,24 +1359,6 @@ private fun MirrorScreen(
+@@ -1373,24 +1366,6 @@ private fun MirrorScreen(
              },
          )
      }
@@ -3971,21 +4063,25 @@ index b07e364..385a687 100644
      if (confirmLeave) {
          AlertDialog(
              onDismissRequest = { confirmLeave = false },
-@@ -1451,6 +1419,8 @@ private fun MirrorScreen(
+@@ -1451,6 +1426,12 @@ private fun MirrorScreen(
                  showApps = false
                  onPickAppToInstall()
              },
 +            onManage = if (DeviceAppPages.availableFor(activeSettings)) viewModel::manageDeviceApp else null,
 +            onMemory = if (DeviceAppPages.availableFor(activeSettings)) viewModel::readDeviceMemory else null,
++            onUpdate = if (DeviceAppPages.availableFor(activeSettings)) ({
++                showApps = false
++                onPickJolufaUpdate()
++            }) else null,
              // The page opens on the device and is answered there, through the mirror.
              onAppPage = if (DeviceAppPages.availableFor(activeSettings)) ({ app, page ->
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000..bf0cd39
+index 0000000..367d6d6
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1361 @@
+@@ -0,0 +1,1363 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -4594,8 +4690,10 @@ index 0000000..bf0cd39
 +                else -> R.string.assist_presence_unknown
 +            })
 +            val seen = row.optLong("lastSeen")
-+            if (seen <= 0) "$base · $state"
-+            else "$base · $state\n" + getString(R.string.assist_last_seen,
++            val version = row.optString("version").takeIf { it.isNotBlank() }
++            val label = if (version == null) "$base · $state" else "$base · $state · $version"
++            if (seen <= 0) label
++            else "$label\n" + getString(R.string.assist_last_seen,
 +                java.text.DateFormat.getDateTimeInstance().format(java.util.Date(seen * 1000)))
 +        }
 +        chooseFrom(R.string.assist_devices, labels, R.string.assist_connect_device,
@@ -5443,10 +5541,10 @@ index 0000000..6a3d935
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000..74343d1
+index 0000000..1d139fd
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,255 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -5699,6 +5797,8 @@ index 0000000..74343d1
 +    <string name="care_map_unavailable">No se pudo cargar el mapa.</string>
 +    <string name="care_map_openfreemap_attribution">© OpenStreetMap contributors · OpenFreeMap</string>
 +    <string name="care_map_osm_attribution">© OpenStreetMap contributors</string>
++    <string name="apps_update_remote">Actualizar JolufaSoft Remote</string>
++    <string name="apps_update_invalid">Selecciona un APK de JolufaSoft Remote firmado con su certificado permanente.</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699..2d77dc8 100644
