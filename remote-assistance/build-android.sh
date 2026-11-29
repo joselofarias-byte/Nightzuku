@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+source_dir="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mode="${1:-release}"
 gradle_args=()
 case "$mode" in
@@ -13,10 +14,7 @@ case "$mode" in
         ;;
     release)
         variant=release
-        : "${SCRCPY_KEYSTORE:?Configura el almacén de claves de publicación}"
-        : "${SCRCPY_KEYSTORE_PASSWORD:?Configura la contraseña del almacén de publicación}"
-        : "${SCRCPY_KEY_ALIAS:?Configura el alias de la clave de publicación}"
-        : "${SCRCPY_KEY_PASSWORD:?Configura la contraseña de la clave de publicación}"
+        bash "$source_dir/verify-release-signature.sh" --keystore
         SCRCPY_KEYSTORE="$(realpath -e -- "$SCRCPY_KEYSTORE")"
         export SCRCPY_KEYSTORE
         ;;
@@ -25,7 +23,6 @@ esac
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 : "${sdk:?Configura ANDROID_HOME con Android SDK 36 y Build Tools 36.0.0}"
 sdk="$(cd -- "$sdk" && pwd)"
-source_dir="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 output_dir="${JREMOTE_OUTPUT_DIR:-$source_dir/dist}"
 if [[ "$mode" != release ]]; then
     output_dir="$output_dir/$mode"

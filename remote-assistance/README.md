@@ -48,9 +48,25 @@ En cada teléfono, **Menú ⋮ → Bloqueo de la aplicación** permite configura
 
 La ayuda breve sobre el uso y los servidores se abre desde **Menú ⋮ → Ayuda**.
 
+## Estado de la 0.9.7-beta
+
+El código Android compiló y pasó las pruebas unitarias. La interfaz de configuración de ADB se verificó en el emulador. Las pruebas del panel web se ejecutaron en Chromium con dispositivos simulados. Las funciones que dependen de permisos, red local o del relay necesitan también una prueba en dispositivos físicos.
+
+| Área | Implementado en el código | Falta para cerrar |
+| --- | --- | --- |
+| ADB local y asistencia | Descubrimiento mDNS portado de Nightzuku, vinculación por código Android, comprobación de autenticación y reintentos del túnel. Inicio completo, simple o por notificación, con bloqueo local. | Validar en el HONOR 200 la primera vinculación, el reinicio, los cambios de red y la recuperación con la depuración disponible. |
+| Cuentas y pantalla inicial | Inicio de sesión único, modos según permisos de la cuenta, servidores configurables, versión visible, normalización de usuario, confirmación y fortaleza de contraseña, bloqueo local con PIN, contraseña o biometría. | Probar la sesión con ambos roles, la huella y la reanudación en una instalación real. |
+| Web y TV Box | Selector de teléfonos, última señal y versión, control de pantalla, teclado y mando, diagnóstico ADB y consulta de paquetes de terceros y de sistema del perfil activo. | Prueba física con el mando del TV Box y validación del flujo desde un solo teléfono en el laboratorio real. |
+| Administración Android | Detener, congelar, descongelar, suspender y reanudar apps de terceros. Desinstalación con confirmación de Android. Diagnóstico de red, reinicio de asistencia y restricción de instalaciones con propietario de dispositivo o perfil. | Bloqueo por contraseña de cada app. Las apps de sistema se pueden consultar. |
+| Cuidado y avisos | Alertas de SMS y llamadas con filtros, ubicación y geocercas con MapLibre, apertura de apps seleccionadas, aviso por SMS si falla Internet, mensaje emergente, alarma, historial acotado y respaldo cifrado. | Pruebas con permisos reales, cambio de red, modo silencio y restauración. |
+| Voz y redundancia | Pulsar para hablar con clips cifrados de hasta tres segundos. Servidores secundarios configurables para avisos. | Audio bidireccional en vivo y conmutación automática del túnel de control entre VPS. |
+| Actualización | El controlador verifica el paquete y el certificado del APK antes de transferirlo. El cliente incluye comprobaciones de versión y firma. | Generar el APK con la clave permanente y verificar una actualización sobre la 1.6.2 sin borrar los datos. |
+
+[Compilación y pruebas Android](https://github.com/joselofarias-byte/Nightzuku/actions/runs/46263316035) · [Capturas de la beta](https://github.com/joselofarias-byte/Nightzuku/actions/runs/46263316116)
+
 ## Compilación
 
-`bash build-android.sh` compila la variante de publicación y exige las variables `SCRCPY_KEYSTORE`, `SCRCPY_KEYSTORE_PASSWORD`, `SCRCPY_KEY_ALIAS` y `SCRCPY_KEY_PASSWORD`. Usa JDK 17, Android SDK 36 y Build Tools 36.0.0. El APK de entrega debe superar `verify-release-signature.sh` con el certificado de la versión 1.5.0. El workflow publica el artefacto `jremote-release` solo con ese control.
+`bash build-android.sh` compila la variante de publicación y exige las variables `SCRCPY_KEYSTORE`, `SCRCPY_KEYSTORE_PASSWORD`, `SCRCPY_KEY_ALIAS` y `SCRCPY_KEY_PASSWORD`. Usa JDK 17, Android SDK 36 y Build Tools 36.0.0. Antes de compilar, `verify-release-signature.sh --keystore` comprueba la huella del alias y verifica que su clave privada se puede usar. Luego se verifica otra vez el certificado en el APK de salida. El workflow publica el artefacto `jremote-release` solo con ese control.
 
 `bash build-android.sh local` compila explícitamente para pruebas y deja el resultado en `dist/local`.
 
