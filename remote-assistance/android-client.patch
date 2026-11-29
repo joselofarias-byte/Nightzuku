@@ -1072,7 +1072,7 @@ index 0000000..79c2d8e
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareHistory.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareHistory.kt
 new file mode 100644
-index 0000000..67a3e30
+index 0000000..b988a80
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareHistory.kt
 @@ -0,0 +1,82 @@
@@ -1121,7 +1121,7 @@ index 0000000..67a3e30
 +            if (!CareSettings.prefs(app).getBoolean(type, false) ||
 +                RemoteAlerts.prefs(app).getString(RemoteAlerts.KEY, "") != key) return@launch
 +            val parts = rows?.takeIf { it.isNotEmpty() } ?: listOf(app.getString(
-+                if (rows == null) R.string.history_unavailable else R.string.history_empty,
++                if (rows == null) R.string.history_unavailable else R.string.care_history_empty,
 +            ))
 +            parts.forEach { RemoteAlerts.publishCare(app, RESULT, label, it) }
 +        }
@@ -5201,7 +5201,7 @@ index 0000000..6a3d935
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000..e781e5c
+index 0000000..104e2aa
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
 @@ -0,0 +1,247 @@
@@ -5425,7 +5425,7 @@ index 0000000..e781e5c
 +    <string name="history_request_sms">Pedir SMS recientes</string>
 +    <string name="history_unavailable">El teléfono vinculado no habilitó ese historial o falta el permiso de Android.</string>
 +    <string name="history_permission_missing">Android no concedió uno o más permisos del historial.</string>
-+    <string name="history_empty">Sin registros en las últimas 48 horas.</string>
++    <string name="care_history_empty">Sin registros en las últimas 48 horas.</string>
 +    <string name="history_sms_hidden">Texto de verificación oculto</string>
 +    <string name="assist_device_tools">Herramientas del dispositivo</string>
 +    <string name="assist_device_network">Verificar conectividad</string>
