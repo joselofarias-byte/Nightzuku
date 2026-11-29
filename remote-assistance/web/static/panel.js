@@ -12,6 +12,20 @@ let active = false;
 let pulling = false;
 let pointer = null;
 let controllerBusy = false;
+let selected = false;
+let switching = false;
+let generation = -1;
+let directoryTimer = null;
+const phone = $("phone");
+const picker = $("picker");
+const connect = $("connect");
+const controls = [...document.querySelectorAll("[data-key]")];
+const presenceLabels = {
+  ready: "Listo", connecting: "Conectando", adb: "Falta autorización ADB",
+  network: "Sin conexión de red", notification: "Falta permiso de notificaciones",
+  paused: "Asistencia en pausa", error: "Error del servicio", offline: "Sin conexión",
+  unknown: "Sin reporte del servicio",
+};
 
 async function request(path, payload) {
   const response = await fetch(path, {
@@ -34,34 +48,132 @@ async function request(path, payload) {
 function showLogin(message) {
   active = false;
   clearTimeout(timer);
+  clearTimeout(directoryTimer);
   workspace.hidden = true;
   login.hidden = false;
   $("login-feedback").textContent = message || "";
   $("code").focus();
 }
 
-function showWorkspace(data) {
-  login.hidden = true;
-  workspace.hidden = false;
-  $("device").textContent = data.device;
-  active = true;
-  screen.focus();
-  pull();
+function clearScreen(message) {
+  pointer = null;
+  frame.hidden = true;
+  frame.removeAttribute("src");
+  if (currentImage) URL.revokeObjectURL(currentImage);
+  currentImage = null;
+  $("screen-message").hidden = false;
+  $("screen-message").textContent = message;
 }
 
+function updateControls() {
+  for (const button of controls) button.disabled = !selected || switching;
+  screen.tabIndex = selected && !switching ? 0 : -1;
+  connect.disabled = switching || !phone.value;
+}
+
+function applyStatus(data) {
+  if (data.generation < generation) return;
+  if (data.generation !== generation || selected !== data.selected) {
+    clearScreen(data.selected ? "Cargando pantalla…" : "Selecciona un teléfono para iniciar el control.");
+    status(data.selected ? "Conectando…" : "Sin sesión", "");
+  }
+  generation = data.generation;
+  selected = data.selected;
+  $("device").textContent = data.device;
+  picker.hidden = !data.relay;
+  const devices = data.devices;
+  const item = devices.find((device) => device.id === data.deviceId);
+  const present = $("presence");
+  present.hidden = !item;
+  if (item) {
+    const details = [presenceLabels[item.status] || presenceLabels.unknown];
+    if (item.version) details.push("Versión " + item.version);
+    if (item.lastSeen) {
+      details.push("Última señal " + new Date(item.lastSeen * 1000).toLocaleString("es-UY"));
+    }
+    present.textContent = details.join(" · ");
+  }
+  if (data.relay) {
+    const options = devices.map((device) => [device.id,
+      device.name + " · " + (presenceLabels[device.status] || presenceLabels.unknown)]);
+    if (JSON.stringify(options) !== phone.dataset.options) {
+      const choice = phone.value || data.deviceId || (devices.length === 1 ? devices[0].id : "");
+      phone.replaceChildren(new Option("Selecciona un teléfono", ""), ...options.map(([id, label]) => new Option(label, id)));
+      phone.value = options.some(([id]) => id === choice) ? choice : "";
+      phone.dataset.options = JSON.stringify(options);
+    }
+    $("directory").textContent = data.directoryError || (devices.length ? "" : "Esta cuenta no tiene teléfonos disponibles.");
+  }
+  updateControls();
+}
+
+async function refreshStatus(initial = false) {
+  clearTimeout(directoryTimer);
+  try {
+    const response = await request("/api/status");
+    const data = await response.json();
+    if (initial) {
+      login.hidden = true;
+      workspace.hidden = false;
+      active = true;
+    }
+    applyStatus(data);
+    if (initial) (data.relay ? phone : screen).focus();
+    pull();
+  } catch (error) {
+    if (initial || error.status === 401) showLogin(initial ? "" : error.message);
+    else $("directory").textContent = error.message;
+  } finally {
+    clearTimeout(directoryTimer);
+    if (active) directoryTimer = setTimeout(refreshStatus, 8000);
+  }
+}
+
+phone.addEventListener("change", updateControls);
+picker.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (switching || !phone.value) return;
+  switching = true;
+  clearTimeout(timer);
+  clearScreen("Abriendo la conexión…");
+  status("Conectando…", "");
+  feedback.textContent = "";
+  updateControls();
+  try {
+    const response = await request("/api/device", { id: phone.value });
+    applyStatus(await response.json());
+  } catch (error) {
+    feedback.dataset.state = "";
+    feedback.textContent = error.message;
+    if (error.status === 401) showLogin(error.message);
+    else await refreshStatus();
+  } finally {
+    switching = false;
+    updateControls();
+    if (active) {
+      if (selected) screen.focus();
+      else connect.focus();
+    }
+    pull();
+  }
+});
+
 function status(text, state) {
-  $("status").textContent = text;
-  $("status").dataset.state = state;
+  const label = $("status");
+  if (label.textContent !== text) label.textContent = text;
+  label.dataset.state = state;
 }
 
 async function pull() {
-  if (!active || pulling) return;
+  if (!active || !selected || switching || pulling) return;
+  const revision = generation;
   clearTimeout(timer);
   pulling = true;
   let delay = 680;
   try {
-    const packet = await request("/api/frame");
+    const packet = await request("/api/frame?generation=" + revision);
     const blob = await packet.blob();
+    if (!active || switching || revision !== generation) return;
     const next = URL.createObjectURL(blob);
     const previous = currentImage;
     frame.src = next;
@@ -71,7 +183,9 @@ async function pull() {
     $("screen-message").hidden = true;
     status("En línea", "ready");
   } catch (error) {
+    if (!active || switching || revision !== generation) return;
     if (error.status === 401) showLogin(error.message);
+    else if (error.status === 409) await refreshStatus();
     else {
       frame.hidden = true;
       $("screen-message").hidden = false;
@@ -81,7 +195,7 @@ async function pull() {
     }
   } finally {
     pulling = false;
-    if (active) timer = setTimeout(pull, delay);
+    if (active && selected && !switching) timer = setTimeout(pull, delay);
   }
 }
 
@@ -90,9 +204,9 @@ $("login-form").addEventListener("submit", async (event) => {
   const button = event.currentTarget.querySelector("button");
   button.disabled = true;
   try {
-    const result = await request("/api/login", { code: $("code").value.trim() });
+    await request("/api/login", { code: $("code").value.trim() });
     $("code").value = "";
-    showWorkspace(await result.json());
+    await refreshStatus(true);
   } catch (error) {
     $("login-feedback").textContent = error.message;
   } finally {
@@ -101,15 +215,21 @@ $("login-form").addEventListener("submit", async (event) => {
 });
 
 async function send(payload) {
-  if (!active || controllerBusy) return;
+  if (!active || !selected || switching || controllerBusy) return;
+  const revision = generation;
   controllerBusy = true;
-  feedback.textContent = "";
+  feedback.dataset.state = "";
+  feedback.textContent = "Enviando…";
   try {
-    await request("/api/input", payload);
+    await request("/api/input", { ...payload, generation: revision });
+    if (switching || generation !== revision) return;
+    feedback.dataset.state = "ok";
+    feedback.textContent = "ADB aceptó el comando.";
     pull();
   } catch (error) {
     feedback.textContent = error.message;
     if (error.status === 401) showLogin(error.message);
+    else if (error.status === 409) await refreshStatus();
   } finally {
     controllerBusy = false;
   }
@@ -147,7 +267,7 @@ frame.addEventListener("pointerup", (event) => {
 });
 
 frame.addEventListener("pointercancel", () => { pointer = null; });
-$("refresh").addEventListener("click", pull);
+$("refresh").addEventListener("click", () => refreshStatus());
 document.querySelectorAll("[data-key]").forEach((button) => {
   button.addEventListener("click", () => send({ kind: "key", key: button.dataset.key }));
 });
@@ -169,9 +289,10 @@ document.addEventListener("keydown", (event) => {
   if (!vector) return;
   let best = null;
   let score = Infinity;
-  for (const item of workspace.querySelectorAll("button:not(:disabled), [tabindex='0']")) {
+  for (const item of workspace.querySelectorAll("button:not(:disabled), select:not(:disabled), [tabindex='0']")) {
     if (item === event.target) continue;
     const area = item.getBoundingClientRect();
+    if (!area.width || !area.height) continue;
     const dx = (area.left + area.width / 2) - (origin.left + origin.width / 2);
     const dy = (area.top + area.height / 2) - (origin.top + origin.height / 2);
     const along = dx * vector[0] + dy * vector[1];
@@ -183,4 +304,4 @@ document.addEventListener("keydown", (event) => {
   if (best) { event.preventDefault(); best.focus(); }
 });
 
-request("/api/status").then((response) => response.json()).then(showWorkspace).catch(() => showLogin());
+refreshStatus(true);

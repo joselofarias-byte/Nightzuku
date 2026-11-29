@@ -19,6 +19,7 @@ import ssl
 import struct
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -121,37 +122,22 @@ def load_operator_key(path, paramiko):
     return key
 
 
-@contextlib.contextmanager
-def relay_target(host, username, requested, key_path):
+def relay_login(host, username, key_path):
     import paramiko
-    import websocket
 
     key = load_operator_key(key_path, paramiko)
-    secret = getpass.getpass("Contraseña del operador: ")
     login = relay_request(host, "login", {
-        "username": username, "password": secret, "name": "Control web",
-        "publicKey": f"{key.get_name()} {key.get_base64()} jremote-web",
+        "username": username, "password": getpass.getpass("Contraseña del operador: "),
+        "name": "Control web", "publicKey": f"{key.get_name()} {key.get_base64()} jremote-web",
         "role": OPERATOR, "websocket": not host.endswith(".ts.net"),
     })
-    del secret
-    token = login["token"]
-    devices = login.get("devices") or relay_request(host, "devices", {}, token).get("devices", [])
-    if not devices:
-        raise PanelError("El relay no devolvió teléfonos para esta cuenta.")
-    if requested:
-        matches = [item for item in devices if item["id"] == requested or item["name"] == requested]
-        if len(matches) != 1:
-            raise PanelError("El teléfono indicado no figura con un nombre o ID único.")
-        device = matches[0]
-    elif len(devices) == 1:
-        device = devices[0]
-    else:
-        for index, item in enumerate(devices, 1):
-            print(f"{index}. {item['name']} · {item.get('status', 'sin estado')}")
-        choice = input("Número del teléfono: ").strip()
-        if not choice.isdigit() or not 1 <= int(choice) <= len(devices):
-            raise PanelError("Selecciona un número de la lista.")
-        device = devices[int(choice) - 1]
+    return login["token"], key
+
+
+@contextlib.contextmanager
+def relay_target(host, token, key, device):
+    import paramiko
+    import websocket
 
     profile = relay_request(host, "connect", {"id": device["id"]}, token)
     relay_port = profile["relayPort"]
@@ -208,9 +194,7 @@ def relay_target(host, username, requested, key_path):
             thread = threading.Thread(target=forward.serve_forever, daemon=True)
             thread.start()
             try:
-                version = device.get("version")
-                label = f"{device['name']} · {version}" if version else device["name"]
-                yield f"127.0.0.1:{forward.server_address[1]}", label
+                yield f"127.0.0.1:{forward.server_address[1]}"
             finally:
                 forward.shutdown()
                 thread.join()
@@ -269,6 +253,111 @@ class Android:
             if kind == "swipe":
                 pixels += [coordinate("endX", width), coordinate("endY", height), "320"]
             self.command("shell", "input", kind, *pixels)
+
+
+class TargetChanged(PanelError):
+    pass
+
+
+class PanelTargets:
+    def __init__(self, adb, *, android=None, relay=None, requested=None):
+        self.adb = adb
+        self.android = android
+        self.relay = relay
+        self.only_id = None
+        self.devices = []
+        self.device_id = None
+        self.generation = 0
+        self.next_refresh = 0
+        self.directory_error = ""
+        self.connection = contextlib.ExitStack()
+        self.lock = threading.Lock()
+        if relay and requested:
+            self.refresh()
+            if self.directory_error:
+                raise PanelError(self.directory_error)
+            matches = [item for item in self.devices if requested in (item["id"], item["name"])]
+            if len(matches) != 1:
+                raise PanelError("El teléfono indicado no figura con un nombre o ID único.")
+            self.only_id = matches[0]["id"]
+            self.devices = matches
+
+    def refresh(self, force=False):
+        if not self.relay or not force and time.monotonic() < self.next_refresh:
+            return
+        self.next_refresh = time.monotonic() + 8
+        host, token, _ = self.relay
+        try:
+            devices = relay_request(host, "devices", {}, token)["devices"]
+        except (PanelError, KeyError, ValueError):
+            self.directory_error = "No se pudo actualizar la lista de teléfonos."
+            return
+        self.directory_error = ""
+        self.devices = [item for item in devices if self.only_id is None or item["id"] == self.only_id]
+        if self.device_id and not any(item["id"] == self.device_id for item in self.devices):
+            self.disconnect()
+
+    def status(self):
+        with self.lock:
+            self.refresh()
+            return {
+                "device": self.android.label if self.android else "Teléfonos",
+                "deviceId": self.device_id, "devices": self.devices, "generation": self.generation,
+                "selected": self.android is not None, "relay": self.relay is not None,
+                "directoryError": self.directory_error,
+            }
+
+    def disconnect(self):
+        self.generation += 1
+        self.device_id = None
+        self.android = None
+        self.connection.close()
+
+    def select(self, device_id):
+        if not self.relay or not isinstance(device_id, str):
+            raise PanelError("Elige un teléfono de la lista.")
+        import paramiko
+        import websocket
+
+        with self.lock:
+            self.refresh(force=True)
+            if self.directory_error:
+                raise PanelError(self.directory_error)
+            device = next((item for item in self.devices if item["id"] == device_id), None)
+            if device is None:
+                raise PanelError("El teléfono ya no está disponible para esta cuenta.")
+            self.disconnect()
+            try:
+                with contextlib.ExitStack() as cleanup:
+                    serial = cleanup.enter_context(relay_target(*self.relay, device))
+                    cleanup.callback(self.disconnect_adb, serial)
+                    subprocess.run([self.adb, "connect", serial], capture_output=True, timeout=10)
+                    android = Android(self.adb, serial, device["name"])
+                    android.command("get-state")
+                    self.android = android
+                    self.device_id = device_id
+                    self.connection = cleanup.pop_all()
+            except (OSError, KeyError, ValueError, subprocess.TimeoutExpired, paramiko.SSHException, websocket.WebSocketException) as error:
+                raise PanelError("No se pudo abrir la conexión con el teléfono.") from error
+
+    def disconnect_adb(self, serial):
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run([self.adb, "disconnect", serial], capture_output=True, timeout=5)
+
+    def checked_target(self, generation):
+        if type(generation) is not int or generation != self.generation:
+            raise TargetChanged("El teléfono seleccionado cambió. Actualiza la vista.")
+        if self.android is None:
+            raise PanelError("Selecciona un teléfono para iniciar el control.")
+        return self.android
+
+    def screenshot(self, generation):
+        with self.lock:
+            return self.checked_target(generation).screenshot()
+
+    def input(self, event):
+        with self.lock:
+            self.checked_target(event.get("generation")).input(event)
 
 
 class PanelHTTP(ThreadingHTTPServer):
@@ -346,17 +435,24 @@ class Handler(BaseHTTPRequestHandler):
         if resource:
             self.reply(200, (HOME / "static" / resource[0]).read_bytes(), resource[1])
             return
-        if self.path not in ("/api/status", "/api/frame"):
+        path, _, query = self.path.partition("?")
+        if path not in ("/api/status", "/api/frame"):
             self.json_reply(404, {"error": "Ruta desconocida."})
             return
         if not self.authorized():
             self.json_reply(401, {"error": "Ingresa el código del panel."})
             return
         try:
-            if self.path == "/api/status":
-                self.json_reply(200, {"device": self.server.android.label})
+            if path == "/api/status":
+                self.json_reply(200, self.server.targets.status())
             else:
-                self.reply(200, self.server.android.screenshot(), "image/png")
+                generation = urllib.parse.parse_qs(query, max_num_fields=8).get("generation", [""])[0]
+                revision = int(generation) if re.fullmatch(r"[0-9]{1,16}", generation) else None
+                self.reply(200, self.server.targets.screenshot(revision), "image/png")
+        except TargetChanged as error:
+            self.json_reply(409, {"error": str(error)})
+        except ValueError:
+            self.json_reply(400, {"error": "Solicitud inválida."})
         except PanelError as error:
             self.json_reply(503, {"error": str(error)})
 
@@ -382,22 +478,28 @@ class Handler(BaseHTTPRequestHandler):
             flags = "; Path=/; HttpOnly; SameSite=Strict"
             if self.server.origin.startswith("https://"):
                 flags += "; Secure"
-            self.json_reply(200, {"device": self.server.android.label}, f"jremote_session={self.server.session}{flags}")
+            self.json_reply(200, {}, f"jremote_session={self.server.session}{flags}")
             return
-        if self.path != "/api/input":
+        if self.path not in ("/api/input", "/api/device"):
             self.json_reply(404, {"error": "Ruta desconocida."})
             return
         if not self.authorized():
             self.json_reply(401, {"error": "La sesión del panel expiró."})
             return
         try:
-            self.server.android.input(data)
-            self.json_reply(200, {"ok": True})
+            if self.path == "/api/device":
+                self.server.targets.select(data.get("id"))
+                self.json_reply(200, self.server.targets.status())
+            else:
+                self.server.targets.input(data)
+                self.json_reply(200, {"ok": True})
+        except TargetChanged as error:
+            self.json_reply(409, {"error": str(error)})
         except (PanelError, TypeError) as error:
             self.json_reply(400, {"error": str(error)})
 
 
-def run_panel(options, android):
+def run_panel(options, targets):
     listen = ipaddress.ip_address(options.listen)
     if (options.cert is None) != (options.tls_key is None):
         raise PanelError("Indica ambos archivos de TLS.")
@@ -419,7 +521,7 @@ def run_panel(options, android):
         server.session = secrets.token_urlsafe(32)
         server.panel_host = parsed.netloc.lower()
         server.origin = origin
-        server.android = android
+        server.targets = targets
         if options.cert:
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -452,14 +554,14 @@ def main():
         parser.error("Indica el dominio HTTPS del relay sin prefijo ni ruta.")
     try:
         if options.adb_serial:
-            run_panel(options, Android(adb, options.adb_serial, options.adb_serial))
+            targets = PanelTargets(adb, android=Android(adb, options.adb_serial, options.adb_serial))
         else:
-            with relay_target(options.relay, options.operator, options.device, options.ssh_key) as (serial, label):
-                subprocess.run([adb, "connect", serial], check=False, timeout=10)
-                try:
-                    run_panel(options, Android(adb, serial, label))
-                finally:
-                    subprocess.run([adb, "disconnect", serial], check=False, timeout=5)
+            token, key = relay_login(options.relay, options.operator, options.ssh_key)
+            targets = PanelTargets(adb, relay=(options.relay, token, key), requested=options.device)
+        try:
+            run_panel(options, targets)
+        finally:
+            targets.disconnect()
     except KeyboardInterrupt:
         return 0
     except (PanelError, OSError, ValueError, KeyError, ImportError, subprocess.TimeoutExpired) as error:

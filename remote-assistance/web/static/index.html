@@ -26,7 +26,7 @@
   <section class="workspace" id="workspace" hidden>
     <div class="display">
       <div class="display-bar">
-        <h1 id="device">Teléfono asistido</h1>
+        <div><h1 id="device">Teléfonos</h1><p class="hint" id="presence" hidden></p></div>
         <span class="status" id="status" role="status">Conectando…</span>
       </div>
       <div class="screen" id="screen" tabindex="0" aria-label="Pantalla Android. Las flechas envían el mando a Android. Tab vuelve a los controles.">
@@ -35,6 +35,12 @@
       </div>
     </div>
     <aside class="controls" aria-label="Controles del teléfono">
+      <form id="picker" hidden>
+        <label for="phone">Teléfono</label>
+        <select id="phone"></select>
+        <button type="submit" id="connect" class="primary">Conectar</button>
+        <p class="hint" id="directory" role="status"></p>
+      </form>
       <h2>Navegación</h2>
       <div class="system-controls">
         <button data-key="back">Atrás</button>
@@ -54,7 +60,7 @@
         <button id="refresh">Actualizar vista</button>
       </div>
       <p class="hint">Tocá o arrastrá sobre la pantalla. Enfocala para enviar las flechas y Enter directamente a Android.</p>
-      <p class="feedback" id="control-feedback" role="alert"></p>
+      <p class="feedback" id="control-feedback" role="status"></p>
     </aside>
   </section>
 </main>

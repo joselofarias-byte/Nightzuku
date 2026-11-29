@@ -27,7 +27,7 @@ h1, h2, p { margin: 0; }
 h1 { font-size: clamp(1.16rem, 2.6vw, 1.65rem); letter-spacing: -.025em; }
 h2 { font-size: .99rem; font-weight: 600; }
 label, .hint, .status { color: var(--muted); }
-button, input { font: inherit; border: 1px solid var(--line); border-radius: 10px; }
+button, input, select { font: inherit; border: 1px solid var(--line); border-radius: 10px; }
 button {
   min-height: 52px; padding: 9px 13px; color: var(--text);
   background: var(--raised); cursor: pointer; transition: background .16s;
@@ -43,6 +43,10 @@ input {
   width: 100%; min-height: 55px; padding: 12px; color: var(--text);
   background: var(--back); font-family: ui-monospace, monospace;
 }
+.controls form { display: grid; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+select { width: 100%; min-height: 52px; padding: 10px; background: var(--back); color: var(--text); }
+#directory:empty { display: none; }
+.feedback[data-state="ok"] { color: var(--accent); }
 .feedback { color: var(--error); font-size: .9rem; }
 .feedback:not(:empty) { margin-top: 12px; }
 .workspace { display: grid; gap: clamp(14px, 2vw, 26px); align-items: start; grid-template-columns: minmax(0, 1fr); }

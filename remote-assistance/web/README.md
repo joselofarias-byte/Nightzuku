@@ -23,7 +23,7 @@ python3 -m venv .venv
 .venv/bin/python server.py --relay remoto.jolufasoft.com
 ```
 
-El programa pide la contraseña del operador en la terminal. Puedes indicar `--operator usuario` y `--device nombre-o-id`. Si hay varios teléfonos, pide elegir uno. El panel reutiliza HTTPS, el túnel autenticado y el pin de huella SSH del relay. ADB se conecta a un puerto local asignado al iniciar.
+El programa pide la contraseña del operador en la terminal. Puedes indicar `--operator usuario` y `--device nombre-o-id`. El navegador muestra los teléfonos autorizados con su estado. Elige uno y pulsa **Conectar**. El panel muestra la versión y la última señal cuando el relay las reporta. El cambio de teléfono cierra el túnel anterior y descarta los controles iniciados sobre la vista anterior. El panel reutiliza HTTPS, el túnel autenticado y el pin de huella SSH del relay. ADB se conecta a un puerto local asignado al seleccionar. Las pestañas de una misma ejecución comparten el teléfono activo.
 
 ## Acceso desde un TV Box
 
