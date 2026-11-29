@@ -42,8 +42,8 @@ def wait_for(label, attempts=8, exact=False):
                     "com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity")
                 continue
         for node in current:
-            title = " ".join((node.get("text", "") + " " + node.get("content-desc", "")).split())
-            if (label.casefold() == title.casefold() if exact else label.casefold() in title.casefold()):
+            labels = [" ".join(node.get(key, "").split()).casefold() for key in ("text", "content-desc")]
+            if label.casefold() in labels or not exact and any(label.casefold() in value for value in labels):
                 return node
         time.sleep(1)
     print("Elementos visibles:", [(n.get("package"), n.get("text"), n.get("content-desc"))
