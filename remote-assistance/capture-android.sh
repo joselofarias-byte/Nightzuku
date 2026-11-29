@@ -30,7 +30,7 @@ def tree():
     adb("shell", "uiautomator", "dump", "/sdcard/window.xml")
     return ET.fromstring(adb("exec-out", "cat", "/sdcard/window.xml"))
 
-def wait_for(label, attempts=8):
+def wait_for(label, attempts=8, exact=False):
     for _ in range(attempts):
         current = list(tree().iter("node"))
         launcher_errors = ("launcher isn't responding", "quickstep isn't responding")
@@ -43,7 +43,7 @@ def wait_for(label, attempts=8):
                 continue
         for node in current:
             title = " ".join((node.get("text", "") + " " + node.get("content-desc", "")).split())
-            if label.casefold() in title.casefold():
+            if (label.casefold() == title.casefold() if exact else label.casefold() in title.casefold()):
                 return node
         time.sleep(1)
     print("Elementos visibles:", [(n.get("package"), n.get("text"), n.get("content-desc"))
@@ -56,7 +56,7 @@ def tap_node(node):
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 def tap(label):
-    tap_node(wait_for(label))
+    tap_node(wait_for(label, exact=True))
 
 def shot(name, label):
     wait_for(label)
@@ -75,7 +75,7 @@ assert_hidden("Usuario", "Contraseña", "Elegir servidor")
 tap("Ingresar con mi cuenta")
 shot("12-cuenta", "Iniciar sesión")
 tap("Volver a las opciones de ingreso")
-tap("Configurar ADB")
+tap("Configurar ADB de este teléfono")
 shot("02-configuracion-adb", "Vincular este teléfono")
 wait_for("detecta el puerto automáticamente")
 assert all("ingresar puerto" not in n.get("text", "").casefold() for n in tree().iter("node"))
