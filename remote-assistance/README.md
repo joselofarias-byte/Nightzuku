@@ -1,4 +1,4 @@
-# JolufaSoft Remote 0.9.7-beta
+# JolufaSoft Remote 0.9.8-beta
 
 Instala el APK en ambos teléfonos y selecciona el mismo servidor en los dos. Cada teléfono asistido se registra una vez con usuario, contraseña y un nombre. En el operador, inicia sesión una vez y elige el teléfono de la lista. La aplicación registra automáticamente sus claves SSH y obtiene la huella del servidor mediante HTTPS. Las contraseñas se usan al iniciar sesión. El operador conserva un token y el teléfono asistido conserva su identidad SSH en el almacenamiento privado de la app.
 
@@ -48,7 +48,7 @@ En cada teléfono, **Menú ⋮ → Bloqueo de la aplicación** permite configura
 
 La ayuda breve sobre el uso y los servidores se abre desde **Menú ⋮ → Ayuda**.
 
-## Estado de la 0.9.7-beta
+## Estado de la beta
 
 El código Android compiló y pasó las pruebas unitarias. La interfaz de configuración de ADB se verificó en el emulador. Las pruebas del panel web se ejecutaron en Chromium con dispositivos simulados. Las funciones que dependen de permisos, red local o del relay necesitan también una prueba en dispositivos físicos.
 
@@ -60,9 +60,13 @@ El código Android compiló y pasó las pruebas unitarias. La interfaz de config
 | Administración Android | Detener, congelar, descongelar, suspender y reanudar apps de terceros. Desinstalación con confirmación de Android. Diagnóstico de red, reinicio de asistencia y restricción de instalaciones con propietario de dispositivo o perfil. | Bloqueo por contraseña de cada app. Las apps de sistema se pueden consultar. |
 | Cuidado y avisos | Alertas de SMS y llamadas con filtros, ubicación y geocercas con MapLibre, apertura de apps seleccionadas, aviso por SMS si falla Internet, mensaje emergente, alarma, historial acotado y respaldo cifrado. | Pruebas con permisos reales, cambio de red, modo silencio y restauración. |
 | Voz y redundancia | Pulsar para hablar con clips cifrados de hasta tres segundos. Servidores secundarios configurables para avisos. | Audio bidireccional en vivo y conmutación automática del túnel de control entre VPS. |
-| Actualización | El controlador verifica el paquete y el certificado del APK antes de transferirlo. El cliente incluye comprobaciones de versión y firma. | Generar el APK con la clave permanente y verificar una actualización sobre la 1.6.2 sin borrar los datos. |
+| Actualización | El controlador verifica el paquete y el certificado del APK antes de transferirlo. El cliente incluye comprobaciones de versión y firma. | Instalar por primera vez con el certificado nuevo y verificar una actualización posterior sobre esa instalación. |
 
 [Compilación y pruebas Android](https://github.com/joselofarias-byte/Nightzuku/actions/runs/46263316035) · [Capturas de la beta](https://github.com/joselofarias-byte/Nightzuku/actions/runs/46263316116)
+
+## Certificado a partir de la 0.9.8-beta
+
+La huella SHA-256 de la firma nueva es `2543ca33493683c767852a2bd82f5dd9a53a4950ec5eed2b4727da080faaefa4`. Se usa el mismo identificador de paquete `com.jolufasoft.remote`. Una instalación con la firma anterior requiere respaldo y reinstalación para pasar a este certificado. Las actualizaciones firmadas con la misma clave nueva conservan la identidad de la instalación.
 
 ## Compilación
 

@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392f51edbac8bcf8e771903251cc5aca5046..b97dda8e53d68f15d92da050096db9a8eaa3cc88 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..11b2a4b95ec055b8bc64d95799e12015ecf12adc 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,7 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -20,8 +20,8 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..b97dda8e53d68f15d92da050096db9a8
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 18
-+        versionName = "0.9.7-beta"
++        versionCode = 19
++        versionName = "0.9.8-beta"
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          buildConfigField("String", "PUBLISHER_NAME", buildConfigString(publisherName))
          buildConfigField("String", "PUBLISHER_EMAIL", buildConfigString(publisherEmail))
@@ -3463,7 +3463,7 @@ index 4f22c27d458d9e1cdeaeebfbe58da4e14e5ac480..01ccdbf8627a96f73cbf1e19f6ad6c9f
  
      /**
 diff --git a/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt b/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt
-index 4b0b2c2f79aeede097f7d6162421eac3b0643768..c6b9bc90c21e945c3712660eca40aea41251344c 100644
+index 4b0b2c2f79aeede097f7d6162421eac3b0643768..bcb129598dc6a8a746fb133d92046a39855064c9 100644
 --- a/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt
 +++ b/app/src/main/java/com/scrcpy/remote/session/ApkDetails.kt
 @@ -59,6 +59,22 @@ data class ApkDetails(
@@ -3483,7 +3483,7 @@ index 4b0b2c2f79aeede097f7d6162421eac3b0643768..c6b9bc90c21e945c3712660eca40aea4
 +            val signature = signatures?.singleOrNull() ?: return@runCatching false
 +            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
 +                .joinToString("") { "%02x".format(it) }
-+            hash == "d47757640fd2c3252b6b3f5c5e9824f285316ef337227c9a44f048b1bbfb539d"
++            hash == "2543ca33493683c767852a2bd82f5dd9a53a4950ec5eed2b4727da080faaefa4"
 +        }.getOrDefault(false)
 +
          private fun archiveInfo(manager: PackageManager, path: String): PackageInfo? =

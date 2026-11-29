@@ -6,7 +6,7 @@ if (( $# != 1 )); then
     exit 2
 fi
 
-expected=d47757640fd2c3252b6b3f5c5e9824f285316ef337227c9a44f048b1bbfb539d
+expected=2543ca33493683c767852a2bd82f5dd9a53a4950ec5eed2b4727da080faaefa4
 
 if [[ "$1" == --keystore ]]; then
     : "${SCRCPY_KEYSTORE:?Configura el almacén de claves de publicación}"
