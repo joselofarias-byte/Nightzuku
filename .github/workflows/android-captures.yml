@@ -36,7 +36,7 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          target: google_apis
+          target: default
           profile: pixel_7
           disable-animations: true
           script: bash remote-assistance/capture-android.sh
