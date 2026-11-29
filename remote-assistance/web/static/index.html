@@ -72,6 +72,25 @@
         <button type="button" id="diagnose" disabled>Comprobar ADB</button>
         <p class="hint" id="diagnosis" role="status"></p>
       </section>
+      <section class="diagnostics" aria-labelledby="apps-title">
+        <h2 id="apps-title">Aplicaciones</h2>
+        <button id="apps-toggle" type="button" aria-controls="apps" aria-expanded="false" disabled>Ver aplicaciones</button>
+        <div id="apps" class="apps" hidden>
+          <label for="app-category">Tipo de aplicación</label>
+          <select id="app-category">
+            <option value="installed">Instaladas</option>
+            <option value="system">Del sistema</option>
+          </select>
+          <label for="app-filter">Buscar por paquete</label>
+          <input id="app-filter" type="search" autocomplete="off" maxlength="150">
+          <p id="apps-status" class="hint" role="status"></p>
+          <ul id="apps-list" aria-label="Paquetes del teléfono"></ul>
+          <div class="utility" id="apps-pages" hidden>
+            <button type="button" id="apps-prev">Anterior</button>
+            <button type="button" id="apps-next">Siguiente</button>
+          </div>
+        </div>
+      </section>
       <p class="feedback" id="control-feedback" role="status"></p>
     </aside>
   </section>

@@ -68,6 +68,10 @@ select { width: 100%; min-height: 52px; padding: 10px; background: var(--back); 
 .screen-actions button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 .diagnostics { border-top: 1px solid var(--line); padding-top: 14px; display: grid; gap: 8px; }
 .diagnostics p:empty { display: none; }
+.apps { display: grid; gap: 8px; }
+.apps input { min-height: 48px; }
+.apps ul { margin: 0; padding: 0; list-style: none; }
+.apps li { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; font-size: .88rem; }
 .controls { padding: 18px; display: grid; gap: 14px; }
 .system-controls, .utility { display: grid; gap: 8px; }
 .system-controls { grid-template-columns: repeat(3, minmax(0, 1fr)); }

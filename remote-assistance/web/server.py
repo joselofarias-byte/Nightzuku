@@ -236,6 +236,19 @@ class Android:
                 result["battery"] = round(int(level[1]) * 100 / int(scale[1]))
         return result
 
+    def packages(self, category):
+        flag = {"installed": "-3", "system": "-s"}.get(category) if isinstance(category, str) else None
+        if flag is None:
+            raise PanelError("Elige aplicaciones instaladas o del sistema.")
+        output = self.command("shell", "pm", "list", "packages", flag).decode("utf-8", errors="replace")
+        packages = sorted({
+            line.removeprefix("package:") for line in output.splitlines()
+            if re.fullmatch(r"package:[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*", line)
+        })
+        if output.strip() and not packages:
+            raise PanelError("Android no devolvió un inventario de aplicaciones válido.")
+        return packages
+
     def screenshot(self):
         with self.lock:
             data = self.command("exec-out", "screencap", "-p")
@@ -371,6 +384,10 @@ class PanelTargets:
     def diagnostics(self, generation):
         with self.lock:
             return self.checked_target(generation).diagnostics()
+
+    def packages(self, generation, category):
+        with self.lock:
+            return self.checked_target(generation).packages(category)
 
     def checked_target(self, generation):
         if type(generation) is not int or generation != self.generation:
@@ -508,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
                 flags += "; Secure"
             self.json_reply(200, {}, f"jremote_session={self.server.session}{flags}")
             return
-        if self.path not in ("/api/input", "/api/device", "/api/release", "/api/diagnostics"):
+        if self.path not in ("/api/input", "/api/device", "/api/release", "/api/diagnostics", "/api/packages"):
             self.json_reply(404, {"error": "Ruta desconocida."})
             return
         if not self.authorized():
@@ -523,6 +540,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_reply(200, self.server.targets.status())
             elif self.path == "/api/diagnostics":
                 self.json_reply(200, self.server.targets.diagnostics(data.get("generation")))
+            elif self.path == "/api/packages":
+                packages = self.server.targets.packages(data.get("generation"), data.get("category"))
+                self.json_reply(200, {"packages": packages})
             else:
                 self.server.targets.input(data)
                 self.json_reply(200, {"ok": True})

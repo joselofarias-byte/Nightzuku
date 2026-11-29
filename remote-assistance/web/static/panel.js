@@ -22,6 +22,97 @@ const connect = $("connect");
 const release = $("release");
 const capture = $("capture-remote");
 const diagnose = $("diagnose");
+const apps = $("apps");
+const appToggle = $("apps-toggle");
+const appCategory = $("app-category");
+const appFilter = $("app-filter");
+const appList = $("apps-list");
+const appStatus = $("apps-status");
+const appPages = $("apps-pages");
+const appPrev = $("apps-prev");
+const appNext = $("apps-next");
+const pageSize = 12;
+let appPage = 0;
+let packages = [];
+let packageRequest = 0;
+
+function closeApps() {
+  packageRequest++;
+  apps.hidden = true;
+  appToggle.setAttribute("aria-expanded", "false");
+  appToggle.textContent = "Ver aplicaciones";
+  appFilter.value = "";
+  appStatus.textContent = "";
+  appList.replaceChildren();
+  appPages.hidden = true;
+  appPage = 0;
+  packages = [];
+}
+
+function renderApps() {
+  const query = appFilter.value.trim().toLowerCase();
+  const matches = packages.filter((name) => name.toLowerCase().includes(query));
+  const start = appPage * pageSize;
+  const items = matches.slice(start, start + pageSize);
+  appList.replaceChildren(...items.map((name) => {
+    const row = document.createElement("li");
+    row.textContent = name;
+    return row;
+  }));
+  const paginated = matches.length > pageSize;
+  appPages.hidden = !paginated;
+  appPrev.disabled = appPage === 0;
+  appNext.disabled = start + pageSize >= matches.length;
+  if (!matches.length) appStatus.textContent = "No hay paquetes para mostrar.";
+  else if (paginated) {
+    appStatus.textContent = `Paquetes ${start + 1} a ${start + items.length} de ${matches.length}`;
+  } else appStatus.textContent = matches.length === 1 ? "1 paquete" : matches.length + " paquetes";
+}
+
+async function loadApps() {
+  const revision = generation;
+  const pending = ++packageRequest;
+  packages = [];
+  appPage = 0;
+  appList.replaceChildren();
+  appPages.hidden = true;
+  appStatus.textContent = "Consultando aplicaciones…";
+  try {
+    const response = await request("/api/packages", { generation: revision, category: appCategory.value });
+    const result = await response.json();
+    if (pending !== packageRequest || revision !== generation || switching) return;
+    packages = result.packages;
+    renderApps();
+  } catch (error) {
+    if (pending !== packageRequest || revision !== generation || switching) return;
+    appStatus.textContent = error.message;
+    if (error.status === 401) showLogin(error.message);
+    else if (error.status === 409) await refreshStatus();
+  }
+}
+
+appToggle.addEventListener("click", () => {
+  if (!apps.hidden) {
+    closeApps();
+    return;
+  }
+  apps.hidden = false;
+  appToggle.setAttribute("aria-expanded", "true");
+  appToggle.textContent = "Ocultar aplicaciones";
+  loadApps();
+});
+appCategory.addEventListener("change", loadApps);
+appFilter.addEventListener("input", () => {
+  appPage = 0;
+  if (packages.length) renderApps();
+});
+for (const [button, step, other] of [[appPrev, -1, appNext], [appNext, 1, appPrev]]) {
+  button.addEventListener("click", () => {
+    appPage += step;
+    renderApps();
+    if (button.disabled) other.focus();
+  });
+}
 let remoteKeys = false;
 let acceptHold = null;
 let checking = false;
@@ -65,6 +156,7 @@ async function request(path, payload) {
 
 function showLogin(message) {
   active = false;
+  closeApps();
   setRemoteKeys(false);
   clearTimeout(timer);
   clearTimeout(directoryTimer);
@@ -89,6 +181,8 @@ function updateControls() {
   capture.disabled = !selected || switching;
   release.disabled = !selected || switching;
   diagnose.disabled = !selected || switching;
+  appToggle.disabled = !selected || switching;
+  if (appToggle.disabled && !apps.hidden) closeApps();
   if (capture.disabled) setRemoteKeys(false);
   connect.disabled = switching || !phone.value;
 }
@@ -98,6 +192,11 @@ function applyStatus(data) {
   if (data.generation !== generation || selected !== data.selected) {
     setRemoteKeys(false, document.activeElement === screen && data.selected);
     $("diagnosis").textContent = "";
+    if (!apps.hidden) {
+      const hadAppFocus = apps.contains(document.activeElement);
+      closeApps();
+      if (hadAppFocus && !appToggle.disabled) appToggle.focus();
+    }
     clearScreen(data.selected ? "Cargando pantalla…" : "Selecciona un teléfono para iniciar el control.");
     status(data.selected ? "Conectando…" : "Sin sesión", "");
   }
@@ -396,7 +495,7 @@ document.addEventListener("keydown", (event) => {
   if (!vector) return;
   let best = null;
   let score = Infinity;
-  for (const item of workspace.querySelectorAll("button:not(:disabled), select:not(:disabled), [tabindex='0']")) {
+  for (const item of workspace.querySelectorAll("button:not(:disabled), select:not(:disabled), input:not(:disabled), [tabindex='0']")) {
     if (item === event.target) continue;
     const area = item.getBoundingClientRect();
     if (!area.width || !area.height) continue;

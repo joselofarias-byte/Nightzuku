@@ -23,7 +23,7 @@ python3 -m venv .venv
 .venv/bin/python server.py --relay remoto.jolufasoft.com
 ```
 
-El programa pide la contraseña del operador en la terminal. Puedes indicar `--operator usuario` y `--device nombre-o-id`. El navegador muestra los teléfonos autorizados con su estado. Elige uno y pulsa **Conectar**. El panel muestra la versión y la última señal cuando el relay las reporta. El cambio de teléfono cierra el túnel anterior y descarta los controles iniciados sobre la vista anterior. El panel reutiliza HTTPS, el túnel autenticado y el pin de huella SSH del relay. ADB se conecta a un puerto local asignado al seleccionar. Las pestañas de una misma ejecución comparten el teléfono activo. **Desconectar** libera el túnel y vuelve al selector. **Comprobar ADB** consulta el estado de ADB, la versión de Android y la batería si el equipo las devuelve.
+El programa pide la contraseña del operador en la terminal. Puedes indicar `--operator usuario` y `--device nombre-o-id`. El navegador muestra los teléfonos autorizados con su estado. Elige uno y pulsa **Conectar**. El panel muestra la versión y la última señal cuando el relay las reporta. El cambio de teléfono cierra el túnel anterior y descarta los controles iniciados sobre la vista anterior. El panel reutiliza HTTPS, el túnel autenticado y el pin de huella SSH del relay. ADB se conecta a un puerto local asignado al seleccionar. Las pestañas de una misma ejecución comparten el teléfono activo. **Desconectar** libera el túnel y vuelve al selector. **Comprobar ADB** consulta el estado de ADB, la versión de Android y la batería si el equipo las devuelve. **Ver aplicaciones** muestra los paquetes instalados o del sistema con un buscador. El inventario web es de consulta.
 
 ## Acceso desde un TV Box
 
