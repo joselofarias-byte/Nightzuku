@@ -101,3 +101,7 @@ El perfil vinculado puede compartir su ubicación, configurar zonas por nombre y
 En **Respaldo y restauración** crea un archivo cifrado con contraseña que conserva servidores, radios, coordenadas, filtros de SMS y llamadas y paquetes seleccionados. Excluye tokens, claves, sesiones, historiales y permisos. La restauración valida el archivo antes de reemplazar la configuración. Tendrás que volver a iniciar sesión y vincular los teléfonos.
 
 Si se cierra el seguimiento de cuidado, al volver a tocar el ícono se reanuda cuando quedó configurado como activo y conserva sus permisos. La acción **Pausar seguimiento** lo desactiva.
+
+### Mapa de la última posición
+
+**Ver última ubicación en el mapa** dibuja la última posición, su precisión y hasta las ocho zonas recibidas más cercanas. El mapa usa MapLibre Native y OpenFreeMap de forma predeterminada. Puedes cambiar la URL HTTPS del estilo en **Proveedor del mapa** o apuntarla a un proveedor propio. La URL del mapa se conserva en el archivo de respaldo. El renderizador de mapa consulta al proveedor por las teselas del área visible. La recepción cifrada de las coordenadas sigue funcionando por el relay configurado.

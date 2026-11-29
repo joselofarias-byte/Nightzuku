@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392..339edcb 100644
+index 6a5a392..33aa186 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,7 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -35,12 +35,13 @@ index 6a5a392..339edcb 100644
              matchingFallbacks += "release"
          }
      }
-@@ -253,6 +255,8 @@ dependencies {
+@@ -253,6 +255,9 @@ dependencies {
      implementation(project(":libadb"))
      implementation(libs.conscrypt.android)
      implementation(libs.bouncycastle.pkix)
 +    implementation("com.github.mwiede:jsch:2.28.4")
 +    implementation("com.squareup.okhttp3:okhttp:4.12.0")
++    implementation("org.maplibre.gl:android-sdk:13.0.0")
  
      testImplementation(libs.junit)
      androidTestImplementation(libs.androidx.test.runner)
@@ -90,7 +91,7 @@ index 9bfb72f..a970d47 100644
  
      @Test fun restartingUpdatesTheSameNotificationInsteadOfStackingThem() {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9..4178f7a 100644
+index 21f85d9..357d32b 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,21 @@
@@ -125,7 +126,7 @@ index 21f85d9..4178f7a 100644
          android:dataExtractionRules="@xml/data_extraction_rules"
          android:enableOnBackInvokedCallback="false"
          tools:targetApi="33"
-@@ -45,34 +61,43 @@
+@@ -45,34 +61,44 @@
          android:supportsRtl="true"
          android:theme="@style/Theme.ScrcpyRemote">
  
@@ -161,6 +162,7 @@ index 21f85d9..4178f7a 100644
 -            </intent-filter>
 -        </activity>
 +        <activity android:name=".alerts.CareBackupActivity" android:exported="false" />
++        <activity android:name=".alerts.CareMapActivity" android:exported="false" />
 +        <activity android:name=".alerts.CareActivity" android:exported="false" />
 +        <receiver android:name=".assist.AssistDeviceAdmin" android:exported="true"
 +            android:permission="android.permission.BIND_DEVICE_ADMIN">
@@ -191,7 +193,7 @@ index 21f85d9..4178f7a 100644
  
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
-@@ -92,6 +117,22 @@
+@@ -92,6 +118,22 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -214,6 +216,61 @@ index 21f85d9..4178f7a 100644
          <service
              android:name=".session.MirrorSessionService"
              android:exported="false"
+diff --git a/app/src/main/assets/open-source/licenses/maplibre-native-LICENSE.txt b/app/src/main/assets/open-source/licenses/maplibre-native-LICENSE.txt
+new file mode 100644
+index 0000000..3b7caec
+--- /dev/null
++++ b/app/src/main/assets/open-source/licenses/maplibre-native-LICENSE.txt
+@@ -0,0 +1,30 @@
++BSD 2-Clause License
++
++Copyright (c) 2021 MapLibre contributors
++
++Copyright (c) 2018-2021 MapTiler.com
++
++Copyright (c) 2014-2020 Mapbox
++
++Redistribution and use in source and binary forms, with or without
++modification, are permitted provided that the following conditions are
++met:
++
++* Redistributions of source code must retain the above copyright
++  notice, this list of conditions and the following disclaimer.
++* Redistributions in binary form must reproduce the above copyright
++  notice, this list of conditions and the following disclaimer in
++  the documentation and/or other materials provided with the
++  distribution.
++
++THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
++IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
++CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
++LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
++NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+diff --git a/app/src/main/assets/open-source/notices.json b/app/src/main/assets/open-source/notices.json
+index a29ada3..fa12f81 100644
+--- a/app/src/main/assets/open-source/notices.json
++++ b/app/src/main/assets/open-source/notices.json
+@@ -104,6 +104,14 @@
+       "url": "https://jspecify.dev",
+       "files": ["licenses/Apache-2.0.txt"],
+       "artifacts": ["org.jspecify:jspecify"]
++    },
++    {
++      "name": "MapLibre Native Android",
++      "version": "13.0.0",
++      "license": "BSD 2-Clause",
++      "url": "https://github.com/maplibre/maplibre-native",
++      "files": ["licenses/maplibre-native-LICENSE.txt"],
++      "artifacts": ["org.maplibre.gl:*"]
+     }
+   ]
+ }
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt
 new file mode 100644
 index 0000000..98c7274
@@ -540,10 +597,10 @@ index 0000000..7cd74f3
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000..2ad130d
+index 0000000..bed29fa
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,253 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -627,6 +684,8 @@ index 0000000..2ad130d
 +        position = label(R.string.care_position_unknown)
 +        showPosition()
 +        button(R.string.care_refresh_position, ::showPosition)
++        button(R.string.care_map_open) { startActivity(Intent(this, CareMapActivity::class.java)) }
++        button(R.string.care_map_provider) { chooseMapProvider() }
 +        button(R.string.care_send_ring) { sendCommand(RemoteAlerts.RING) }
 +        button(R.string.care_send_message) { sendCommand(RemoteAlerts.MESSAGE) }
 +        val allowCommands = toggle(R.string.care_allow_commands, alerts.getBoolean(RemoteAlerts.COMMANDS, false))
@@ -739,6 +798,28 @@ index 0000000..2ad130d
 +            .onFailure { toast(R.string.assist_service_error) }
 +    }
 +
++    private fun chooseMapProvider() {
++        val input = EditText(this).apply {
++            isSingleLine = true
++            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
++            setText(settings.getString(CareMapActivity.STYLE, CareMapActivity.DEFAULT_STYLE))
++        }
++        val dialog = android.app.AlertDialog.Builder(this).setTitle(R.string.care_map_provider)
++            .setView(input).setPositiveButton(android.R.string.ok, null)
++            .setNegativeButton(android.R.string.cancel, null).create()
++        dialog.setOnShowListener {
++            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
++                val candidate = input.text.toString().trim()
++                if (!CareMapActivity.validStyle(candidate)) input.error = getString(R.string.care_map_provider_https)
++                else {
++                    settings.edit().putString(CareMapActivity.STYLE, candidate).apply()
++                    dialog.dismiss()
++                }
++            }
++        }
++        dialog.show()
++    }
++
 +    private fun showPosition() {
 +        val event = settings.getString("position", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
 +        if (event == null) {
@@ -775,10 +856,10 @@ index 0000000..2ad130d
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
 new file mode 100644
-index 0000000..7922528
+index 0000000..2f1f1cb
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,137 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.content.Context
@@ -814,6 +895,7 @@ index 0000000..7922528
 +        val senders: String,
 +        val contains: String,
 +        val numbers: String,
++        val mapStyle: String = "",
 +    )
 +
 +    fun capture(context: Context): Config {
@@ -827,14 +909,15 @@ index 0000000..7922528
 +            care.getString(CareSettings.AREAS, "").orEmpty(), care.getInt(CareSettings.INTERVAL, 60),
 +            care.getString(CareSettings.PACKAGES, "").orEmpty(), care.getString(CareSettings.OFFLINE, "").orEmpty(),
 +            alerts.getString(RemoteAlerts.SENDERS, "").orEmpty(), alerts.getString(RemoteAlerts.CONTAINS, "").orEmpty(),
-+            alerts.getString(RemoteAlerts.NUMBERS, "").orEmpty())
++            alerts.getString(RemoteAlerts.NUMBERS, "").orEmpty(),
++            care.getString(CareMapActivity.STYLE, "").orEmpty())
 +    }
 +
 +    fun encrypt(config: Config, password: CharArray): ByteArray {
 +        val data = JSONObject().put("servers", JSONArray(config.servers.sorted())).put("principal", config.principal)
 +            .put("backup", config.backup).put("areas", config.areas).put("interval", config.interval)
 +            .put("packages", config.packages).put("offline", config.offlineNumber).put("senders", config.senders)
-+            .put("contains", config.contains).put("numbers", config.numbers).toString().toByteArray(Charsets.UTF_8)
++            .put("contains", config.contains).put("numbers", config.numbers).put("map", config.mapStyle).toString().toByteArray(Charsets.UTF_8)
 +        require(data.size < MAX_BYTES - 64)
 +        val salt = ByteArray(SALT_BYTES).apply(random::nextBytes)
 +        val nonce = ByteArray(NONCE_BYTES).apply(random::nextBytes)
@@ -854,8 +937,10 @@ index 0000000..7922528
 +        require(known.length() <= 100)
 +        val hosts = (0 until known.length()).map(known::getString).toSet()
 +        val config = Config(hosts, field("principal"), field("backup"), field("areas"), json.getInt("interval"),
-+            field("packages"), field("offline"), field("senders"), field("contains"), field("numbers"))
++            field("packages"), field("offline"), field("senders"), field("contains"), field("numbers"),
++            json.optString("map"))
 +        require(config.servers.all(RelayLogin::validServer))
++        require(config.mapStyle.isEmpty() || CareMapActivity.validStyle(config.mapStyle))
 +        require(listOf(config.principal, config.backup).all { it.isEmpty() || RelayLogin.validServer(it) })
 +        require(config.interval in 15..3600 && CareArea.parse(config.areas) != null)
 +        require(config.packages.lineSequence().map(String::trim).filter(String::isNotEmpty).all(AppPackage::isPackageName))
@@ -876,8 +961,9 @@ index 0000000..7922528
 +            .putString(RemoteAlerts.SERVER, config.principal).putString(RemoteAlerts.BACKUP, config.backup)
 +            .putString(RemoteAlerts.SENDERS, config.senders).putString(RemoteAlerts.CONTAINS, config.contains)
 +            .putString(RemoteAlerts.NUMBERS, config.numbers).apply()
-+        CareSettings.prefs(context).edit().clear()
-+            .putString(CareSettings.AREAS, config.areas).putInt(CareSettings.INTERVAL, config.interval)
++        val care = CareSettings.prefs(context).edit().clear()
++        if (config.mapStyle.isNotBlank()) care.putString(CareMapActivity.STYLE, config.mapStyle)
++        care.putString(CareSettings.AREAS, config.areas).putInt(CareSettings.INTERVAL, config.interval)
 +            .putString(CareSettings.PACKAGES, config.packages).putString(CareSettings.OFFLINE, config.offlineNumber).apply()
 +        context.getSharedPreferences("remote_assistance", Context.MODE_PRIVATE).edit().clear().apply()
 +    }
@@ -1158,6 +1244,153 @@ index 0000000..b988a80
 +    private fun since() = (System.currentTimeMillis() - 48 * 60 * 60_000L).toString()
 +    private fun time(value: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(value))
 +}
+diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareMapActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareMapActivity.kt
+new file mode 100644
+index 0000000..f69fb6a
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/alerts/CareMapActivity.kt
+@@ -0,0 +1,141 @@
++package com.scrcpy.remote.alerts
++
++import android.graphics.Color
++import android.os.Bundle
++import android.widget.LinearLayout
++import android.widget.TextView
++import com.scrcpy.remote.R
++import com.scrcpy.remote.ui.LockProtectedActivity
++import org.json.JSONArray
++import org.json.JSONObject
++import org.maplibre.android.MapLibre
++import org.maplibre.android.camera.CameraPosition
++import org.maplibre.android.geometry.LatLng
++import org.maplibre.android.maps.MapView
++import org.maplibre.android.maps.Style
++import org.maplibre.android.style.layers.CircleLayer
++import org.maplibre.android.style.layers.FillLayer
++import org.maplibre.android.style.layers.PropertyFactory.circleColor
++import org.maplibre.android.style.layers.PropertyFactory.circleRadius
++import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
++import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
++import org.maplibre.android.style.layers.PropertyFactory.fillColor
++import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
++import org.maplibre.android.style.sources.GeoJsonSource
++import java.text.DateFormat
++import java.util.Date
++import kotlin.math.asin
++import kotlin.math.atan2
++import kotlin.math.cos
++import kotlin.math.sin
++
++class CareMapActivity : LockProtectedActivity() {
++    private var mapView: MapView? = null
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        val settings = CareSettings.prefs(this)
++        val position = settings.getString("position", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
++        val latitude = position?.optDouble("lat") ?: Double.NaN
++        val longitude = position?.optDouble("lon") ?: Double.NaN
++        if (latitude !in -85.0..85.0 || longitude !in -180.0..180.0 || position == null) {
++            setContentView(TextView(this).apply { setText(R.string.care_position_unknown) })
++            return
++        }
++        val accuracy = position.optDouble("accuracy", 0.0).coerceIn(0.0, 5_000.0)
++        val style = settings.getString(STYLE, DEFAULT_STYLE).orEmpty()
++        val shown = DateFormat.getDateTimeInstance().format(Date(position.optLong("time")))
++        val report = TextView(this).apply {
++            setPadding(20, 12, 20, 12)
++            text = getString(R.string.care_position, position.optString("source"), latitude, longitude, accuracy, shown)
++        }
++        MapLibre.getInstance(this)
++        val view = MapView(this)
++        mapView = view
++        view.onCreate(savedInstanceState)
++        setContentView(LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            addView(report)
++            addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
++            addView(TextView(this@CareMapActivity).apply {
++                setPadding(20, 8, 20, 8)
++                setText(if (style == DEFAULT_STYLE) R.string.care_map_openfreemap_attribution else R.string.care_map_osm_attribution)
++            })
++        })
++        view.addOnDidFailLoadingMapListener { _ ->
++            report.append("\n" + getString(R.string.care_map_unavailable))
++        }
++        view.getMapAsync { map ->
++            map.cameraPosition = CameraPosition.Builder().target(LatLng(latitude, longitude))
++                .zoom(if (accuracy < 300) 15.0 else 12.0).build()
++            map.setStyle(Style.Builder().fromUri(style)) { loaded ->
++                val point = JSONArray().put(longitude).put(latitude)
++                loaded.addSource(GeoJsonSource("jremote-position", geometry("Point", point)))
++                if (accuracy > 0) {
++                    loaded.addSource(GeoJsonSource("jremote-accuracy", geometry("Polygon",
++                        JSONArray().put(ring(latitude, longitude, accuracy)))))
++                    loaded.addLayer(FillLayer("jremote-accuracy-fill", "jremote-accuracy").withProperties(
++                        fillColor(Color.rgb(0, 104, 92)), fillOpacity(0.22f),
++                    ))
++                }
++                val zones = position.optJSONArray("zones")
++                if (zones != null) for (index in 0 until zones.length().coerceAtMost(8)) {
++                    val zone = zones.optJSONArray(index) ?: continue
++                    val lat = zone.optDouble(1)
++                    val lon = zone.optDouble(2)
++                    val radius = zone.optDouble(3)
++                    if (lat !in -85.0..85.0 || lon !in -180.0..180.0 || radius !in 30.0..50_000.0) continue
++                    val id = "jremote-zone-$index"
++                    loaded.addSource(GeoJsonSource(id, geometry("Polygon", JSONArray().put(ring(lat, lon, radius)))))
++                    loaded.addLayer(FillLayer("$id-fill", id).withProperties(
++                        fillColor(Color.rgb(44, 94, 157)), fillOpacity(0.18f),
++                    ))
++                }
++                loaded.addLayer(CircleLayer("jremote-location-dot", "jremote-position").withProperties(
++                    circleRadius(8f), circleColor(Color.rgb(0, 104, 92)),
++                    circleStrokeColor(Color.WHITE), circleStrokeWidth(2f),
++                ))
++            }
++        }
++    }
++
++    private fun geometry(type: String, coordinates: JSONArray): String {
++        val shape = JSONObject().put("type", type).put("coordinates", coordinates)
++        return JSONObject().put("type", "Feature").put("geometry", shape).put("properties", JSONObject()).toString()
++    }
++
++    private fun ring(lat: Double, lon: Double, meters: Double): JSONArray {
++        val center = Math.toRadians(lat)
++        val longitude = Math.toRadians(lon)
++        val distance = meters / 6_371_000.0
++        return JSONArray().apply {
++            for (step in 0..48) {
++                val bearing = step % 48 * 2 * Math.PI / 48
++                val y = asin(sin(center) * cos(distance) + cos(center) * sin(distance) * cos(bearing))
++                val x = longitude + atan2(sin(bearing) * sin(distance) * cos(center), cos(distance) - sin(center) * sin(y))
++                put(JSONArray().put((Math.toDegrees(x) + 540) % 360 - 180).put(Math.toDegrees(y)))
++            }
++        }
++    }
++
++    override fun onStart() { super.onStart(); mapView?.onStart() }
++    override fun onResume() { super.onResume(); mapView?.onResume() }
++    override fun onPause() { mapView?.onPause(); super.onPause() }
++    override fun onStop() { mapView?.onStop(); super.onStop() }
++    override fun onLowMemory() { super.onLowMemory(); mapView?.onLowMemory() }
++    override fun onSaveInstanceState(outState: Bundle) {
++        super.onSaveInstanceState(outState)
++        mapView?.onSaveInstanceState(outState)
++    }
++    override fun onDestroy() { mapView?.onDestroy(); super.onDestroy() }
++
++    companion object {
++        const val STYLE = "mapStyle"
++        const val DEFAULT_STYLE = "https://tiles.openfreemap.org/styles/liberty"
++        internal fun validStyle(candidate: String): Boolean = runCatching {
++            val uri = java.net.URI(candidate)
++            candidate.length <= 2048 && uri.scheme == "https" && uri.host != null &&
++                uri.userInfo == null && uri.rawQuery == null
++        }.getOrDefault(false)
++    }
++}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareNotifications.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareNotifications.kt
 new file mode 100644
 index 0000000..237aa0e
@@ -1245,10 +1478,10 @@ index 0000000..237aa0e
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
 new file mode 100644
-index 0000000..509c63b
+index 0000000..c668a2a
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,186 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -1355,8 +1588,16 @@ index 0000000..509c63b
 +        val interval = settings.getInt(CareSettings.INTERVAL, 60).coerceIn(15, 3600) * 1000L
 +        if (settings.getBoolean(CareSettings.SHARE, false) && (lastShared == 0L || elapsed - lastShared >= interval)) {
 +            lastShared = elapsed
++            val zones = org.json.JSONArray()
++            areas.sortedBy { area ->
++                val result = FloatArray(1)
++                Location.distanceBetween(area.lat, area.lon, location.latitude, location.longitude, result)
++                result[0]
++            }.take(8).forEach { area ->
++                zones.put(org.json.JSONArray().put(area.name.take(28)).put(area.lat).put(area.lon).put(area.radius.toDouble()))
++            }
 +            RemoteAlerts.publishCare(this, RemoteAlerts.LOCATION,
-+                lat = location.latitude, lon = location.longitude, accuracy = location.accuracy)
++                lat = location.latitude, lon = location.longitude, accuracy = location.accuracy, zones = zones)
 +        }
 +    }
 +
@@ -1506,10 +1747,10 @@ index 0000000..978fad7
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
 new file mode 100644
-index 0000000..e7e43bd
+index 0000000..d0f1460
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,216 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.app.Notification
@@ -1572,13 +1813,14 @@ index 0000000..e7e43bd
 +        .filter(RelayLogin::validServer).distinct()
 +
 +    fun publishCare(context: Context, type: String, sender: String = "", body: String = "",
-+                    lat: Double? = null, lon: Double? = null, accuracy: Float? = null, sound: Boolean = false) {
++                    lat: Double? = null, lon: Double? = null, accuracy: Float? = null, sound: Boolean = false, zones: org.json.JSONArray? = null) {
 +        val app = context.applicationContext
 +        val event = JSONObject().put("type", type).put("sender", sender.take(70)).put("body", body.take(260))
 +            .put("source", Build.MODEL.take(48)).put("time", System.currentTimeMillis()).put("sound", sound)
 +            .put("requester", CareSettings.localId(context))
 +        if (lat != null && lon != null && accuracy != null) {
 +            event.put("lat", lat).put("lon", lon).put("accuracy", accuracy.toDouble())
++            if (zones != null) event.put("zones", zones)
 +        }
 +        val key = prefs(app).getString(KEY, "").orEmpty()
 +        val hosts = servers(app)
@@ -5201,10 +5443,10 @@ index 0000000..6a3d935
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000..104e2aa
+index 0000000..74343d1
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,253 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -5451,6 +5693,12 @@ index 0000000..104e2aa
 +    <string name="backup_failed">El archivo no se pudo abrir o guardar con esa contraseña.</string>
 +    <string name="backup_restore_confirm">%1$d servidores y %2$d zonas. Se reemplazará la configuración y tendrás que volver a iniciar sesión y vincular los teléfonos.</string>
 +    <string name="backup_restored">Configuración restaurada. Vuelve a iniciar sesión y a vincular los teléfonos.</string>
++    <string name="care_map_open">Ver última ubicación en el mapa</string>
++    <string name="care_map_provider">Proveedor del mapa</string>
++    <string name="care_map_provider_https">Ingresa la dirección HTTPS del estilo del mapa.</string>
++    <string name="care_map_unavailable">No se pudo cargar el mapa.</string>
++    <string name="care_map_openfreemap_attribution">© OpenStreetMap contributors · OpenFreeMap</string>
++    <string name="care_map_osm_attribution">© OpenStreetMap contributors</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699..2d77dc8 100644
