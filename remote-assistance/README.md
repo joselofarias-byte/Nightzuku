@@ -86,7 +86,7 @@ Los eventos se cifran con AES-GCM y el relay conserva el contenido cifrado en me
 
 ## Inicio protegido del dispositivo asistido
 
-Configura un PIN o una contraseña local y registra este equipo para recibir asistencia. En **Inicio del teléfono asistido** elige pantalla simple o solo notificación. Tocar el ícono solicita arrancar el servicio con el perfil ya autorizado. La notificación de servicio permanece visible y su acción **Administración** abre los ajustes protegidos. Con autenticación de Android, el diálogo biométrico se abre automáticamente.
+Configura un bloqueo local y registra este equipo para recibir asistencia. En **Inicio del teléfono asistido** elige pantalla simple o solo notificación. Tocar el ícono solicita arrancar el servicio con el perfil ya autorizado. La notificación de servicio permanece visible y su acción **Administración** abre los ajustes protegidos. Con autenticación de Android, el diálogo biométrico se abre automáticamente.
 
 La lista de equipos del operador muestra el estado que reporta el servicio y la hora de la última señal. Tras 45 segundos sin señales, el relay muestra el equipo como desconectado. Actualiza `/etc/jremote-login/relay-login.py` y reinicia `jremote-login.service` para habilitar estos estados. Un perfil anterior con túnel WebSocket puede usar su credencial actual para informar el estado. Si el perfil anterior no tiene credenciales de estado, inicia sesión nuevamente en el teléfono asistido.
 
@@ -95,3 +95,9 @@ La lista de equipos del operador muestra el estado que reporta el servicio y la 
 El perfil vinculado puede compartir su ubicación, configurar zonas por nombre y radio, indicar aperturas de paquetes seleccionados y mandar un SMS de falta de Internet si lo habilita en ese teléfono. El seguimiento se inicia desde la pantalla y lleva una notificación visible. Mensajes emergentes, alarma e historial requieren la configuración previa en el asistido. El historial consulta hasta seis llamadas recibidas o perdidas o cuatro SMS recibidos de las últimas 48 horas si Android concede el permiso correspondiente. Los mensajes y los registros usan el canal cifrado de avisos. El equipo de destino debe activar la recepción de avisos para ver los resultados del historial.
 
 **Herramientas del dispositivo** verifica la conectividad y permite reiniciar el servicio de asistencia. La restricción de instalaciones requiere que Android tenga JolufaSoft Remote configurado como propietario de dispositivo o perfil. En el control remoto, **Aplicaciones** muestra la memoria disponible que reporta el dispositivo y permite forzar la detención de paquetes de terceros seleccionados.
+
+### Respaldo y restauración
+
+En **Respaldo y restauración** crea un archivo cifrado con contraseña que conserva servidores, radios, coordenadas, filtros de SMS y llamadas y paquetes seleccionados. Excluye tokens, claves, sesiones, historiales y permisos. La restauración valida el archivo antes de reemplazar la configuración. Tendrás que volver a iniciar sesión y vincular los teléfonos.
+
+Si se cierra el seguimiento de cuidado, al volver a tocar el ícono se reanuda cuando quedó configurado como activo y conserva sus permisos. La acción **Pausar seguimiento** lo desactiva.

@@ -90,7 +90,7 @@ index 9bfb72f..a970d47 100644
  
      @Test fun restartingUpdatesTheSameNotificationInsteadOfStackingThem() {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9..f3cbd45 100644
+index 21f85d9..4178f7a 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,21 @@
@@ -125,7 +125,7 @@ index 21f85d9..f3cbd45 100644
          android:dataExtractionRules="@xml/data_extraction_rules"
          android:enableOnBackInvokedCallback="false"
          tools:targetApi="33"
-@@ -45,34 +61,42 @@
+@@ -45,34 +61,43 @@
          android:supportsRtl="true"
          android:theme="@style/Theme.ScrcpyRemote">
  
@@ -160,6 +160,7 @@ index 21f85d9..f3cbd45 100644
 -                <data android:mimeType="*/*" />
 -            </intent-filter>
 -        </activity>
++        <activity android:name=".alerts.CareBackupActivity" android:exported="false" />
 +        <activity android:name=".alerts.CareActivity" android:exported="false" />
 +        <receiver android:name=".assist.AssistDeviceAdmin" android:exported="true"
 +            android:permission="android.permission.BIND_DEVICE_ADMIN">
@@ -190,7 +191,7 @@ index 21f85d9..f3cbd45 100644
  
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
-@@ -92,6 +116,22 @@
+@@ -92,6 +117,22 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -539,10 +540,10 @@ index 0000000..7cd74f3
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000..ff8274d
+index 0000000..2ad130d
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,229 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -698,7 +699,10 @@ index 0000000..ff8274d
 +            }
 +            if (required.isEmpty()) startCareIfReady() else permission.launch(required.toTypedArray())
 +        }
-+        button(R.string.care_pause) { stopService(Intent(this, CareService::class.java)) }
++        button(R.string.care_pause) {
++            settings.edit().putBoolean(CareSettings.RUNNING, false).apply()
++            stopService(Intent(this, CareService::class.java))
++        }
 +    }
 +
 +    override fun onResume() {
@@ -731,6 +735,7 @@ index 0000000..ff8274d
 +            if (!tracks && settings.getString(CareSettings.PACKAGES, "").isNullOrBlank()) return
 +        }
 +        runCatching { ContextCompat.startForegroundService(this, Intent(this, CareService::class.java)) }
++            .onSuccess { settings.edit().putBoolean(CareSettings.RUNNING, true).apply() }
 +            .onFailure { toast(R.string.assist_service_error) }
 +    }
 +
@@ -767,6 +772,303 @@ index 0000000..ff8274d
 +    }
 +
 +    private fun toast(resource: Int) = Toast.makeText(this, resource, Toast.LENGTH_LONG).show()
++}
+diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
+new file mode 100644
+index 0000000..7922528
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
+@@ -0,0 +1,132 @@
++package com.scrcpy.remote.alerts
++
++import android.content.Context
++import android.content.Intent
++import com.scrcpy.remote.assist.AvailabilityService
++import com.scrcpy.remote.assist.RelayLogin
++import com.scrcpy.remote.scrcpy.AppPackage
++import org.json.JSONArray
++import org.json.JSONObject
++import java.io.InputStream
++import java.security.SecureRandom
++import javax.crypto.Cipher
++import javax.crypto.SecretKeyFactory
++import javax.crypto.spec.GCMParameterSpec
++import javax.crypto.spec.PBEKeySpec
++import javax.crypto.spec.SecretKeySpec
++
++internal object CareBackup {
++    private val header = "JREMOTE-CARE-1\n".toByteArray(Charsets.US_ASCII)
++    private val random = SecureRandom()
++    const val MAX_BYTES = 65_536
++    private const val SALT_BYTES = 16
++    private const val NONCE_BYTES = 12
++
++    data class Config(
++        val servers: Set<String>,
++        val principal: String,
++        val backup: String,
++        val areas: String,
++        val interval: Int,
++        val packages: String,
++        val offlineNumber: String,
++        val senders: String,
++        val contains: String,
++        val numbers: String,
++    )
++
++    fun capture(context: Context): Config {
++        val login = context.getSharedPreferences("relay_login", Context.MODE_PRIVATE)
++        val alerts = RemoteAlerts.prefs(context)
++        val care = CareSettings.prefs(context)
++        val servers = (login.getStringSet("customServers", emptySet()).orEmpty() +
++            listOf("lastServer", "server.DEVICE", "server.OPERATOR").map { login.getString(it, "").orEmpty() })
++            .filter(RelayLogin::validServer).toSet()
++        return Config(servers, RemoteAlerts.server(context), alerts.getString(RemoteAlerts.BACKUP, "").orEmpty(),
++            care.getString(CareSettings.AREAS, "").orEmpty(), care.getInt(CareSettings.INTERVAL, 60),
++            care.getString(CareSettings.PACKAGES, "").orEmpty(), care.getString(CareSettings.OFFLINE, "").orEmpty(),
++            alerts.getString(RemoteAlerts.SENDERS, "").orEmpty(), alerts.getString(RemoteAlerts.CONTAINS, "").orEmpty(),
++            alerts.getString(RemoteAlerts.NUMBERS, "").orEmpty())
++    }
++
++    fun encrypt(config: Config, password: CharArray): ByteArray {
++        val data = JSONObject().put("servers", JSONArray(config.servers.sorted())).put("principal", config.principal)
++            .put("backup", config.backup).put("areas", config.areas).put("interval", config.interval)
++            .put("packages", config.packages).put("offline", config.offlineNumber).put("senders", config.senders)
++            .put("contains", config.contains).put("numbers", config.numbers).toString().toByteArray(Charsets.UTF_8)
++        require(data.size < MAX_BYTES - 64)
++        val salt = ByteArray(SALT_BYTES).apply(random::nextBytes)
++        val nonce = ByteArray(NONCE_BYTES).apply(random::nextBytes)
++        return header + salt + nonce + cipher(Cipher.ENCRYPT_MODE, salt, nonce, password).doFinal(data)
++    }
++
++    fun decrypt(stream: InputStream, password: CharArray): Config {
++        val data = stream.readNBytesCompat(MAX_BYTES + 1)
++        val start = header.size + SALT_BYTES + NONCE_BYTES
++        require(data.size in start + 16..MAX_BYTES && data.copyOfRange(0, header.size).contentEquals(header))
++        val salt = data.copyOfRange(header.size, header.size + SALT_BYTES)
++        val nonce = data.copyOfRange(header.size + SALT_BYTES, start)
++        val bytes = cipher(Cipher.DECRYPT_MODE, salt, nonce, password).doFinal(data, start, data.size - start)
++        val json = JSONObject(bytes.toString(Charsets.UTF_8))
++        fun field(name: String) = json.getString(name).also { require(it.length <= 8_192) }
++        val known = json.getJSONArray("servers")
++        require(known.length() <= 100)
++        val hosts = (0 until known.length()).map(known::getString).toSet()
++        val config = Config(hosts, field("principal"), field("backup"), field("areas"), json.getInt("interval"),
++            field("packages"), field("offline"), field("senders"), field("contains"), field("numbers"))
++        require(config.servers.all(RelayLogin::validServer))
++        require(listOf(config.principal, config.backup).all { it.isEmpty() || RelayLogin.validServer(it) })
++        require(config.interval in 15..3600 && CareArea.parse(config.areas) != null)
++        require(config.packages.lineSequence().map(String::trim).filter(String::isNotEmpty).all(AppPackage::isPackageName))
++        require(config.offlineNumber.isEmpty() || Regex("[+]?[0-9]{8,15}").matches(config.offlineNumber))
++        return config
++    }
++
++    fun restore(context: Context, config: Config) {
++        AvailabilityService.stop(context)
++        context.stopService(Intent(context, AlertDeliveryService::class.java))
++        context.stopService(Intent(context, CareService::class.java))
++        context.getSharedPreferences("relay_login", Context.MODE_PRIVATE).edit()
++            .remove("server.OPERATOR").remove("server.DEVICE").remove("token").remove("admin")
++            .remove("operatorIdentity").remove("assistedHome").remove("receiveRole")
++            .putStringSet("customServers", config.servers)
++            .putString("lastServer", config.servers.minOrNull().orEmpty()).apply()
++        RemoteAlerts.prefs(context).edit().clear()
++            .putString(RemoteAlerts.SERVER, config.principal).putString(RemoteAlerts.BACKUP, config.backup)
++            .putString(RemoteAlerts.SENDERS, config.senders).putString(RemoteAlerts.CONTAINS, config.contains)
++            .putString(RemoteAlerts.NUMBERS, config.numbers).apply()
++        CareSettings.prefs(context).edit().clear()
++            .putString(CareSettings.AREAS, config.areas).putInt(CareSettings.INTERVAL, config.interval)
++            .putString(CareSettings.PACKAGES, config.packages).putString(CareSettings.OFFLINE, config.offlineNumber).apply()
++        context.getSharedPreferences("remote_assistance", Context.MODE_PRIVATE).edit().clear().apply()
++    }
++
++    private fun cipher(mode: Int, salt: ByteArray, nonce: ByteArray, password: CharArray): Cipher {
++        val spec = PBEKeySpec(password, salt, 600_000, 256)
++        val key = try {
++            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
++        } finally {
++            spec.clearPassword()
++        }
++        return try {
++            Cipher.getInstance("AES/GCM/NoPadding").apply {
++                init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
++                updateAAD(header)
++            }
++        } finally {
++            key.fill(0)
++        }
++    }
++
++    private fun InputStream.readNBytesCompat(limit: Int): ByteArray {
++        val buffer = ByteArray(limit)
++        var index = 0
++        while (index < limit) {
++            val count = read(buffer, index, limit - index)
++            if (count < 0) break
++            if (count == 0) break
++            index += count
++        }
++        return buffer.copyOf(index)
++    }
++}
+diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackupActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackupActivity.kt
+new file mode 100644
+index 0000000..79c2d8e
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackupActivity.kt
+@@ -0,0 +1,153 @@
++package com.scrcpy.remote.alerts
++
++import android.app.AlertDialog
++import android.content.Intent
++import android.net.Uri
++import android.os.Bundle
++import android.text.InputType
++import android.view.Gravity
++import android.view.WindowManager
++import android.widget.Button
++import android.widget.EditText
++import android.widget.LinearLayout
++import android.widget.TextView
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.lifecycle.lifecycleScope
++import com.scrcpy.remote.R
++import com.scrcpy.remote.assist.AppLock
++import com.scrcpy.remote.ui.AssistLauncherActivity
++import com.scrcpy.remote.ui.LockProtectedActivity
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++
++class CareBackupActivity : LockProtectedActivity() {
++    private var busy = false
++    private lateinit var status: TextView
++
++    private var pending: Pair<Uri, Boolean>? = null
++
++    private val save = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
++        if (uri != null) {
++            pending = uri to true
++            openPending()
++        }
++    }
++    private val open = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
++        if (uri != null) {
++            pending = uri to false
++            openPending()
++        }
++    }
++
++    override fun onPostResume() {
++        super.onPostResume()
++        window.decorView.post { openPending() }
++    }
++
++    private fun openPending() {
++        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
++            AppLock(this).mode != AppLock.Mode.OFF && !AppLock.unlocked) return
++        val (uri, create) = pending ?: return
++        pending = null
++        askPassword(create) { password ->
++            if (create) execute(password, onSuccess = { status.setText(R.string.backup_saved) }) {
++                val data = CareBackup.encrypt(CareBackup.capture(this), password)
++                checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { it.write(data) }
++            } else execute(password, onSuccess = ::confirmRestore) {
++                checkNotNull(contentResolver.openInputStream(uri)).use { CareBackup.decrypt(it, password) }
++            }
++        }
++    }
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
++        val pad = (24 * resources.displayMetrics.density).toInt()
++        val form = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            gravity = Gravity.CENTER_VERTICAL
++            setPadding(pad, pad, pad, pad)
++        }
++        form.addView(TextView(this).apply { setText(R.string.backup_title); textSize = 24f })
++        form.addView(TextView(this).apply { setText(R.string.backup_description) })
++        form.addView(Button(this).apply {
++            setText(R.string.backup_export)
++            setOnClickListener { if (!busy) save.launch("JolufaSoft-Remote-respaldo.jremote") }
++        })
++        form.addView(Button(this).apply {
++            setText(R.string.backup_import)
++            setOnClickListener { if (!busy) open.launch(arrayOf("application/octet-stream", "*/*")) }
++        })
++        status = TextView(this).also(form::addView)
++        setContentView(form)
++    }
++
++    private fun askPassword(create: Boolean, proceed: (CharArray) -> Unit) {
++        val password = secretField(R.string.backup_password)
++        val confirmation = if (create) secretField(R.string.backup_repeat) else null
++        val form = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            addView(password)
++            if (confirmation != null) addView(confirmation)
++        }
++        val dialog = AlertDialog.Builder(this).setTitle(R.string.backup_password).setView(form)
++            .setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, null).create()
++        dialog.setOnShowListener {
++            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
++                val input = password.text.toString()
++                if (input.length !in 10..256) {
++                    password.error = getString(R.string.backup_password_length)
++                } else if (confirmation != null && input != confirmation.text.toString()) {
++                    confirmation.error = getString(R.string.assist_password_mismatch)
++                } else {
++                    val value = input.toCharArray()
++                    password.text.clear()
++                    confirmation?.text?.clear()
++                    dialog.dismiss()
++                    proceed(value)
++                }
++            }
++        }
++        dialog.show()
++    }
++
++    private fun secretField(hint: Int) = EditText(this).apply {
++        setHint(hint)
++        setSingleLine()
++        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
++        isSaveEnabled = false
++        importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
++    }
++
++    private fun <T> execute(password: CharArray, onSuccess: (T) -> Unit, work: () -> T) {
++        busy = true
++        status.text = ""
++        lifecycleScope.launch {
++            try {
++                val value = withContext(Dispatchers.IO) { work() }
++                onSuccess(value)
++            } catch (e: kotlinx.coroutines.CancellationException) {
++                throw e
++            } catch (_: Exception) {
++                status.setText(R.string.backup_failed)
++            } finally {
++                password.fill('\u0000')
++                busy = false
++            }
++        }
++    }
++
++    private fun confirmRestore(config: CareBackup.Config) {
++        AlertDialog.Builder(this).setTitle(R.string.backup_import)
++            .setMessage(getString(R.string.backup_restore_confirm, config.servers.size,
++                CareArea.parse(config.areas).orEmpty().size))
++            .setNegativeButton(android.R.string.cancel, null)
++            .setPositiveButton(android.R.string.ok) { _, _ ->
++                CareBackup.restore(this, config)
++                android.widget.Toast.makeText(this, R.string.backup_restored, android.widget.Toast.LENGTH_LONG).show()
++                startActivity(Intent(this, AssistLauncherActivity::class.java)
++                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
++            }.show()
++    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareHistory.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareHistory.kt
 new file mode 100644
@@ -943,10 +1245,10 @@ index 0000000..237aa0e
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
 new file mode 100644
-index 0000000..207281e
+index 0000000..509c63b
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,178 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -994,7 +1296,11 @@ index 0000000..207281e
 +    override fun onBind(intent: Intent?): IBinder? = null
 +
 +    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-+        if (intent?.action == STOP) { stopSelf(); return START_NOT_STICKY }
++        if (intent?.action == STOP) {
++            settings.edit().putBoolean(CareSettings.RUNNING, false).apply()
++            stopSelf()
++            return START_NOT_STICKY
++        }
 +        monitor?.cancel()
 +        locations.removeUpdates(this)
 +        areas = CareArea.parse(settings.getString(CareSettings.AREAS, "").orEmpty()).orEmpty()
@@ -1027,6 +1333,11 @@ index 0000000..207281e
 +        monitor = scope.launch { monitorOptionalSignals() }
 +        return START_NOT_STICKY
 +    }
++
++    @Deprecated("Retained for Android versions before API 30")
++    override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
++    override fun onProviderEnabled(provider: String) = Unit
++    override fun onProviderDisabled(provider: String) = Unit
 +
 +    override fun onLocationChanged(location: Location) {
 +        val elapsed = location.elapsedRealtimeNanos / 1_000_000L
@@ -1107,16 +1418,21 @@ index 0000000..207281e
 +    }
 +
 +    companion object {
++        internal fun resumeIfConfigured(context: android.content.Context) {
++            if (!CareSettings.prefs(context).getBoolean(CareSettings.RUNNING, false) || !RemoteAlerts.permissions(context)) return
++            runCatching { androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, CareService::class.java)) }
++        }
++
 +        const val STOP = "com.jolufasoft.remote.PAUSE_CARE"
 +        private const val CHANNEL = "care_running"
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareSettings.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareSettings.kt
 new file mode 100644
-index 0000000..1741410
+index 0000000..978fad7
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareSettings.kt
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,71 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.content.Context
@@ -1155,6 +1471,7 @@ index 0000000..1741410
 +}
 +
 +internal object CareSettings {
++    const val RUNNING = "running"
 +    const val SHARE = "share_position"
 +    const val INTERVAL = "position_interval"
 +    const val AREAS = "areas"
@@ -2682,10 +2999,10 @@ index bedc9cd..7e21326 100644
  
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 new file mode 100644
-index 0000000..34c3e0e
+index 0000000..7b9621f
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,107 @@
 +package com.scrcpy.remote.ui
 +
 +import android.content.Intent
@@ -2713,14 +3030,17 @@ index 0000000..34c3e0e
 +}
 +
 +class AssistLauncherActivity : ComponentActivity() {
++    private var dispatch = true
++    private var forwardToAdmin = false
++    private var closeAfterLaunch = false
++
 +    override fun onCreate(savedInstanceState: Bundle?) {
 +        super.onCreate(savedInstanceState)
 +        val login = getSharedPreferences("relay_login", MODE_PRIVATE)
 +        val home = AssistHome.saved(login)
 +        val lock = AppLock(this).mode
 +        if (home == AssistHome.FULL || lock == AppLock.Mode.OFF) {
-+            startActivity(Intent(this, RemoteAssistActivity::class.java))
-+            finish()
++            forwardToAdmin = true
 +            return
 +        }
 +
@@ -2743,7 +3063,7 @@ index 0000000..34c3e0e
 +            }
 +        }
 +        if (home == AssistHome.NOTIFICATION && state == R.string.assist_connecting) {
-+            finish()
++            closeAfterLaunch = true
 +            return
 +        }
 +
@@ -2779,6 +3099,15 @@ index 0000000..34c3e0e
 +        if (state == R.string.assist_connecting) lifecycleScope.launch {
 +            AvailabilityService.status.collect { if (it != R.string.assist_disabled) status.setText(it) }
 +        }
++    }
++
++    override fun onPostResume() {
++        super.onPostResume()
++        if (!dispatch) return
++        dispatch = false
++        com.scrcpy.remote.alerts.CareService.resumeIfConfigured(this)
++        if (forwardToAdmin) startActivity(Intent(this, RemoteAssistActivity::class.java))
++        if (forwardToAdmin || closeAfterLaunch) finish()
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLockActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLockActivity.kt
@@ -3411,10 +3740,10 @@ index b07e364..385a687 100644
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000..6077012
+index 0000000..bf0cd39
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1359 @@
+@@ -0,0 +1,1361 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -4426,6 +4755,7 @@ index 0000000..6077012
 +        popup.menu.add(0, R.string.care_title, 8, R.string.care_title)
 +        if (enrolled(AssistRole.DEVICE)) popup.menu.add(0, R.string.assist_home_title, 9, R.string.assist_home_title)
 +        popup.menu.add(0, R.string.assist_device_tools, 10, R.string.assist_device_tools)
++        popup.menu.add(0, R.string.backup_title, 11, R.string.backup_title)
 +        popup.setOnMenuItemClickListener { item ->
 +            when (item.itemId) {
 +                R.string.assist_accounts -> loadAccounts()
@@ -4433,6 +4763,7 @@ index 0000000..6077012
 +                R.string.assist_local_lock -> verifyLockSettings()
 +                R.string.assist_home_title -> showAssistedHomeSettings()
 +                R.string.assist_device_tools -> showDeviceTools()
++                R.string.backup_title -> startActivity(Intent(this, com.scrcpy.remote.alerts.CareBackupActivity::class.java))
 +                R.string.assist_lock_now -> {
 +                    AppLock.unlocked = false
 +                    AppLock.opening = true
@@ -4512,7 +4843,7 @@ index 0000000..6077012
 +            .setSingleChoiceItems(labels, AssistHome.saved(login).ordinal) { dialog, i ->
 +                val picked = AssistHome.entries[i]
 +                val lock = AppLock(this).mode
-+                if (picked != AssistHome.FULL && lock != AppLock.Mode.PIN && lock != AppLock.Mode.PASSWORD) {
++                if (picked != AssistHome.FULL && lock == AppLock.Mode.OFF) {
 +                    dialog.dismiss()
 +                    message(R.string.assist_home_pin_required)
 +                    return@setSingleChoiceItems
@@ -4624,7 +4955,7 @@ index 0000000..6077012
 +    private fun applyLock(lock: AppLock, mode: AppLock.Mode, value: String? = null) {
 +        runNetwork {
 +            withContext(Dispatchers.Default) { lock.configure(mode, value) }
-+            if (mode != AppLock.Mode.PIN && mode != AppLock.Mode.PASSWORD) {
++            if (mode == AppLock.Mode.OFF) {
 +                login.edit().remove("assistedHome").apply()
 +            }
 +            AppLock.unlocked = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -4870,10 +5201,10 @@ index 0000000..6a3d935
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000..cbf719d
+index 0000000..e781e5c
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,247 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -5076,7 +5407,7 @@ index 0000000..cbf719d
 +    <string name="assist_home_full">Interfaz completa</string>
 +    <string name="assist_home_simple">Pantalla simple y ajustes protegidos</string>
 +    <string name="assist_home_notifications">Solo notificación de servicio</string>
-+    <string name="assist_home_pin_required">Configura un PIN o una contraseña en Bloqueo local.</string>
++    <string name="assist_home_pin_required">Configura un bloqueo en Bloqueo local.</string>
 +    <string name="assist_home_setup_required">La asistencia todavía no está configurada.</string>
 +    <string name="assist_administrator">Administración</string>
 +    <string name="assist_network_offline">Sin conexión</string>
@@ -5109,6 +5440,17 @@ index 0000000..cbf719d
 +    <string name="apps_memory">Consultar memoria RAM</string>
 +    <string name="apps_memory_result">RAM disponible · %1$d MiB de %2$d MiB</string>
 +    <string name="apps_memory_unavailable">Android no informó la memoria disponible.</string>
++    <string name="backup_title">Respaldo y restauración</string>
++    <string name="backup_description">Guarda servidores, zonas y filtros en un archivo cifrado con tu contraseña. El respaldo excluye claves de vinculación, sesiones, historiales y autorizaciones.</string>
++    <string name="backup_export">Crear respaldo cifrado</string>
++    <string name="backup_import">Restaurar respaldo</string>
++    <string name="backup_password">Contraseña del respaldo</string>
++    <string name="backup_repeat">Repite la contraseña</string>
++    <string name="backup_password_length">Usa entre 10 y 256 caracteres.</string>
++    <string name="backup_saved">Respaldo cifrado guardado.</string>
++    <string name="backup_failed">El archivo no se pudo abrir o guardar con esa contraseña.</string>
++    <string name="backup_restore_confirm">%1$d servidores y %2$d zonas. Se reemplazará la configuración y tendrás que volver a iniciar sesión y vincular los teléfonos.</string>
++    <string name="backup_restored">Configuración restaurada. Vuelve a iniciar sesión y a vincular los teléfonos.</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699..2d77dc8 100644
