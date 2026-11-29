@@ -11,6 +11,7 @@ adb shell cmd uimode night yes
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell am force-stop com.google.android.apps.nexuslauncher
+adb shell am force-stop com.android.launcher3
 adb logcat -c
 adb shell am start -W -n com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity
 
@@ -32,7 +33,8 @@ def tree():
 def wait_for(label, attempts=8):
     for _ in range(attempts):
         current = list(tree().iter("node"))
-        if any("Launcher isn't responding" in node.get("text", "") for node in current):
+        launcher_errors = ("launcher isn't responding", "quickstep isn't responding")
+        if any(any(error in node.get("text", "").casefold() for error in launcher_errors) for node in current):
             close = next((node for node in current if node.get("text", "").casefold() == "close app"), None)
             if close is not None:
                 tap_node(close)
