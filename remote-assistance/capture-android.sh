@@ -77,6 +77,23 @@ shot("03-menu", "Herramientas del dispositivo")
 tap("Herramientas del dispositivo")
 shot("04-herramientas", "Verificar conectividad")
 
+adb("shell", "input", "keyevent", "4")
+tap("Dispositivos ADB")
+shot("07-dispositivos-adb", "Tus dispositivos")
+tap("Ajustes")
+shot("08-ajustes-duplicacion", "Ajustes de duplicación")
+adb("shell", "input", "keyevent", "4")
+adb("shell", "input", "keyevent", "4")
+tap("Menú")
+tap("Cuidado y localización")
+shot("09-cuidado", "Ver última ubicación en el mapa")
+tap("Ver última ubicación en el mapa")
+shot("10-mapa-sin-ubicacion", "Todavía no hay una ubicación recibida.")
+wait_for("Mapa de ubicación")
+adb("shell", "input", "keyevent", "4")
+tap("Proveedor del mapa")
+shot("11-proveedor-mapa", "Dirección HTTPS del estilo del mapa")
+
 # The extra account preview uses sample state on this emulator only.
 if adb("shell", "getprop", "ro.kernel.qemu").strip() != b"1":
     raise RuntimeError("La vista de prueba de usuarios requiere un emulador.")

@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392f51edbac8bcf8e771903251cc5aca5046..11b2a4b95ec055b8bc64d95799e12015ecf12adc 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..2692a25e6ff00f20426a600aafe792ac71de7650 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,7 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -20,8 +20,8 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..11b2a4b95ec055b8bc64d95799e12015
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 19
-+        versionName = "0.9.8-beta"
++        versionCode = 20
++        versionName = "0.9.9-beta"
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          buildConfigField("String", "PUBLISHER_NAME", buildConfigString(publisherName))
          buildConfigField("String", "PUBLISHER_EMAIL", buildConfigString(publisherEmail))
@@ -599,14 +599,18 @@ index 0000000000000000000000000000000000000000..7cd74f391a707d17c403dd178e52a0ed
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..f642900b9df7436420fa415f69620bc73ac09688
+index 0000000000000000000000000000000000000000..7a7b18db7b7377ee16549130e7938c1a9af753b0
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,321 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
 +import android.content.Intent
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
 +import android.content.pm.PackageManager
 +import android.os.Build
 +import android.os.Bundle
@@ -657,9 +661,13 @@ index 0000000000000000000000000000000000000000..f642900b9df7436420fa415f69620bc7
 +            orientation = LinearLayout.VERTICAL
 +            setPadding(pad, pad, pad, pad)
 +        }
-+        val scroll = ScrollView(this).apply { addView(form) }
++        val scroll = ScrollView(this).apply {
++            setBackgroundColor(getColor(R.color.assist_background))
++            isFillViewport = true
++            addView(form)
++        }
 +        ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
-+            val inset = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
++            val inset = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
 +            view.updatePadding(left = inset.left, top = inset.top, right = inset.right, bottom = inset.bottom)
 +            insets
 +        }
@@ -667,14 +675,37 @@ index 0000000000000000000000000000000000000000..f642900b9df7436420fa415f69620bc7
 +
 +        fun label(resource: Int): TextView = TextView(this).apply {
 +            setText(resource)
++            val heading = resource == R.string.care_title || resource == R.string.care_local_title
++            setTextColor(getColor(if (heading) R.color.assist_text else R.color.assist_muted))
++            textSize = if (resource == R.string.care_title) 23f else if (heading) 18f else 15f
++            if (heading) setTypeface(typeface, Typeface.BOLD)
++            ViewCompat.setAccessibilityHeading(this, heading)
 +            setPadding(0, pad / 2, 0, pad / 4)
 +            form.addView(this)
 +        }
-+        fun button(resource: Int, action: () -> Unit) = form.addView(Button(this).apply {
-+            setText(resource); setOnClickListener { action() }
-+        })
++        fun addAction(resource: Int) = Button(this).apply {
++            isAllCaps = false
++            setText(resource)
++            setTextColor(getColor(R.color.assist_accent))
++            minHeight = (48 * resources.displayMetrics.density).toInt()
++            val shape = GradientDrawable().apply {
++                setColor(getColor(R.color.assist_surface))
++                setStroke(1, getColor(R.color.assist_border))
++                cornerRadius = (pad * .6f)
++            }
++            background = RippleDrawable(ColorStateList.valueOf(getColor(R.color.assist_selected)), shape, null)
++            val row = LinearLayout.LayoutParams(-1, -2).apply { topMargin = pad / 3 }
++            form.addView(this, row)
++        }
++        fun button(resource: Int, action: () -> Unit) {
++            addAction(resource).setOnClickListener { action() }
++        }
 +        fun toggle(resource: Int, checked: Boolean) = Switch(this).apply {
-+            setText(resource); isChecked = checked; form.addView(this)
++            setText(resource)
++            setTextColor(getColor(R.color.assist_text))
++            minHeight = (48 * resources.displayMetrics.density).toInt()
++            isChecked = checked
++            form.addView(this)
 +        }
 +        fun field(resource: Int, value: String, multiline: Boolean = false) = EditText(this).apply {
 +            id = android.view.View.generateViewId()
@@ -695,7 +726,7 @@ index 0000000000000000000000000000000000000000..f642900b9df7436420fa415f69620bc7
 +        button(R.string.care_send_ring) { sendCommand(RemoteAlerts.RING) }
 +        button(R.string.care_send_message) { sendCommand(RemoteAlerts.MESSAGE) }
 +        val allowCommands = toggle(R.string.care_allow_commands, alerts.getBoolean(RemoteAlerts.COMMANDS, false))
-+        val voice = Button(this).apply { setText(R.string.care_voice_hold) }.also(form::addView)
++        val voice = addAction(R.string.care_voice_hold)
 +        voiceCapture = CareVoiceCapture(this) { recording ->
 +            voice.setText(if (recording) R.string.care_voice_recording else R.string.care_voice_hold)
 +        }
@@ -836,8 +867,15 @@ index 0000000000000000000000000000000000000000..f642900b9df7436420fa415f69620bc7
 +            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
 +            setText(settings.getString(CareMapActivity.STYLE, CareMapActivity.DEFAULT_STYLE))
 +        }
++        val fields = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            val padding = (24 * resources.displayMetrics.density).toInt()
++            setPadding(padding, padding / 3, padding, 0)
++            addView(TextView(this@CareActivity).apply { setText(R.string.care_map_provider_label) })
++            addView(input)
++        }
 +        val dialog = android.app.AlertDialog.Builder(this).setTitle(R.string.care_map_provider)
-+            .setView(input).setPositiveButton(android.R.string.ok, null)
++            .setView(fields).setPositiveButton(R.string.save, null)
 +            .setNegativeButton(android.R.string.cancel, null).create()
 +        dialog.setOnShowListener {
 +            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -1278,16 +1316,21 @@ index 0000000000000000000000000000000000000000..b988a80a14d4758ac0548822d5a074f0
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareMapActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareMapActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..f69fb6a1e3bb4263b1c3d85c1fc7ac55236aa4f2
+index 0000000000000000000000000000000000000000..984f900cbcb153daabab9963815bce0f3fe1407d
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareMapActivity.kt
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,203 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.graphics.Color
 +import android.os.Bundle
++import android.view.Gravity
++import android.widget.Button
 +import android.widget.LinearLayout
 +import android.widget.TextView
++import androidx.core.view.ViewCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.core.view.updatePadding
 +import com.scrcpy.remote.R
 +import com.scrcpy.remote.ui.LockProtectedActivity
 +import org.json.JSONArray
@@ -1323,29 +1366,49 @@ index 0000000000000000000000000000000000000000..f69fb6a1e3bb4263b1c3d85c1fc7ac55
 +        val latitude = position?.optDouble("lat") ?: Double.NaN
 +        val longitude = position?.optDouble("lon") ?: Double.NaN
 +        if (latitude !in -85.0..85.0 || longitude !in -180.0..180.0 || position == null) {
-+            setContentView(TextView(this).apply { setText(R.string.care_position_unknown) })
++            val empty = LinearLayout(this).apply {
++                orientation = LinearLayout.VERTICAL
++                gravity = Gravity.CENTER
++                setPadding(dp(24), 0, dp(24), 0)
++                addView(TextView(this@CareMapActivity).apply {
++                    setText(R.string.care_position_unknown)
++                    textSize = 20f
++                    gravity = Gravity.CENTER
++                    setTextColor(getColor(R.color.assist_text))
++                    ViewCompat.setAccessibilityHeading(this, true)
++                })
++                addView(TextView(this@CareMapActivity).apply {
++                    setText(R.string.care_map_empty_hint)
++                    textSize = 16f
++                    gravity = Gravity.CENTER
++                    setTextColor(getColor(R.color.assist_muted))
++                    setPadding(0, dp(12), 0, dp(16))
++                })
++            }
++            showPage(LinearLayout.LayoutParams(-1, 0, 1f)) { addView(empty, it) }
 +            return
 +        }
 +        val accuracy = position.optDouble("accuracy", 0.0).coerceIn(0.0, 5_000.0)
 +        val style = settings.getString(STYLE, DEFAULT_STYLE).orEmpty()
 +        val shown = DateFormat.getDateTimeInstance().format(Date(position.optLong("time")))
 +        val report = TextView(this).apply {
-+            setPadding(20, 12, 20, 12)
++            setPadding(dp(20), dp(12), dp(20), dp(12))
++            setTextColor(getColor(R.color.assist_text))
 +            text = getString(R.string.care_position, position.optString("source"), latitude, longitude, accuracy, shown)
 +        }
 +        MapLibre.getInstance(this)
 +        val view = MapView(this)
 +        mapView = view
 +        view.onCreate(savedInstanceState)
-+        setContentView(LinearLayout(this).apply {
-+            orientation = LinearLayout.VERTICAL
++        showPage(LinearLayout.LayoutParams(-1, 0, 1f)) { mapLayout ->
 +            addView(report)
-+            addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
++            addView(view, mapLayout)
 +            addView(TextView(this@CareMapActivity).apply {
-+                setPadding(20, 8, 20, 8)
++                setPadding(dp(20), dp(8), dp(20), dp(8))
++                setTextColor(getColor(R.color.assist_muted))
 +                setText(if (style == DEFAULT_STYLE) R.string.care_map_openfreemap_attribution else R.string.care_map_osm_attribution)
 +            })
-+        })
++        }
 +        view.addOnDidFailLoadingMapListener { _ ->
 +            report.append("\n" + getString(R.string.care_map_unavailable))
 +        }
@@ -1381,6 +1444,43 @@ index 0000000000000000000000000000000000000000..f69fb6a1e3bb4263b1c3d85c1fc7ac55
 +                ))
 +            }
 +        }
++    }
++
++    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
++
++    private fun showPage(
++        contentLayout: LinearLayout.LayoutParams,
++        content: LinearLayout.(LinearLayout.LayoutParams) -> Unit,
++    ) {
++        val page = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setBackgroundColor(getColor(R.color.assist_background))
++            addView(LinearLayout(this@CareMapActivity).apply {
++                orientation = LinearLayout.HORIZONTAL
++                gravity = Gravity.CENTER_VERTICAL
++                setPadding(dp(12), dp(4), dp(16), dp(4))
++                addView(Button(this@CareMapActivity).apply {
++                    isAllCaps = false
++                    setText(R.string.control_back)
++                    minHeight = dp(48)
++                    setOnClickListener { finish() }
++                })
++                addView(TextView(this@CareMapActivity).apply {
++                    setText(R.string.care_map_title)
++                    textSize = 20f
++                    setTextColor(getColor(R.color.assist_text))
++                    setPadding(dp(12), 0, 0, 0)
++                    ViewCompat.setAccessibilityHeading(this, true)
++                })
++            })
++            content(contentLayout)
++        }
++        ViewCompat.setOnApplyWindowInsetsListener(page) { view, windowInsets ->
++            val inset = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
++            view.updatePadding(left = inset.left, top = inset.top, right = inset.right, bottom = inset.bottom)
++            windowInsets
++        }
++        setContentView(page)
 +    }
 +
 +    private fun geometry(type: String, coordinates: JSONArray): String {
@@ -5977,10 +6077,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..ce58eda1a24b8c67d42d7c01e1b8cd25ff1bcf86
+index 0000000000000000000000000000000000000000..fda5d375becb00dc4f62a08889414f90fef9958e
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,261 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -5995,7 +6095,7 @@ index 0000000000000000000000000000000000000000..ce58eda1a24b8c67d42d7c01e1b8cd25
 +    <string name="assist_wait_adb">ADB local sin autorización o sin conexión. Abre Configurar ADB de este teléfono.</string>
 +    <string name="assist_available">Disponible</string>
 +    <string name="assist_help">Ayuda</string>
-+    <string name="assist_help_body">JolufaSoft Remote es gratuito. En el teléfono asistido, inicia sesión en Recibir asistencia y pulsa Activar asistencia permanente. En el operador, abre Dar asistencia y elige el teléfono en la lista.\n\nEl servidor principal usa HTTPS. Puedes elegir Tailscale o configurar otro servidor. El modo Recibir asistencia necesita un ADB local autorizado.</string>
++    <string name="assist_help_body">JolufaSoft Remote es gratuito. En el teléfono asistido, inicia sesión en Recibir asistencia y pulsa Activar asistencia permanente. En el operador, abre Dar asistencia y elige el teléfono en la lista.\n\nEn Elegir servidor, guardá el dominio HTTPS del relay que usen ambos teléfonos. También podés usar Tailscale si está configurado. Para recibir asistencia, vinculá primero el ADB de este teléfono.</string>
 +    <string name="assist_invalid">Revisa el servidor, el usuario, la contraseña y el nombre del teléfono.</string>
 +    <string name="assist_key_error">No se pudo abrir o generar la clave SSH de este teléfono.</string>
 +    <string name="assist_host_key_error">La clave ECDSA del servidor no coincide con la huella configurada.</string>
@@ -6070,7 +6170,7 @@ index 0000000000000000000000000000000000000000..ce58eda1a24b8c67d42d7c01e1b8cd25
 +    <string name="assist_choose_server">Elegir servidor</string>
 +    <string name="assist_server_selected">Servidor · %1$s ▾</string>
 +    <string name="assist_server_settings">Configuración de servidores</string>
-+    <string name="assist_add_server">Añadir otro servidor</string>
++    <string name="assist_add_server">Agregar servidor</string>
 +    <string name="assist_edit_server">Editar servidor</string>
 +    <string name="assist_remove_server">Quitar</string>
 +    <string name="assist_server_sign_out">Se cerrará la sesión actual. Inicia sesión de nuevo en %1$s.</string>
@@ -6224,6 +6324,9 @@ index 0000000000000000000000000000000000000000..ce58eda1a24b8c67d42d7c01e1b8cd25
 +    <string name="backup_failed">El archivo no se pudo abrir o guardar con esa contraseña.</string>
 +    <string name="backup_restore_confirm">%1$d servidores y %2$d zonas. Se reemplazará la configuración y tendrás que volver a iniciar sesión y vincular los teléfonos.</string>
 +    <string name="backup_restored">Configuración restaurada. Vuelve a iniciar sesión y a vincular los teléfonos.</string>
++    <string name="care_map_title">Mapa de ubicación</string>
++    <string name="care_map_empty_hint">Cuando el teléfono vinculado comparta su ubicación y este equipo la reciba, vas a verla acá.</string>
++    <string name="care_map_provider_label">Dirección HTTPS del estilo del mapa</string>
 +    <string name="care_map_open">Ver última ubicación en el mapa</string>
 +    <string name="care_map_provider">Proveedor del mapa</string>
 +    <string name="care_map_provider_https">Ingresa la dirección HTTPS del estilo del mapa.</string>
@@ -6413,34 +6516,278 @@ index 74b1409bbb9ea991d1c8192948cc45f003cc7198..fdb589f92f52135de69fe238c913e313
 +    <string name="check_result_ok">El teléfono está listo para conectar.</string>
 +    <string name="check_result_failed">Primer paso que falló · %1$s</string>
  </resources>
+diff --git a/app/src/main/res/values/design_strings.xml b/app/src/main/res/values/design_strings.xml
+index 7f636e28ca7dab5b34d56b950db5cd9aad3052b8..2d7bb02285fabc11c10763081a6067a41fcedec9 100644
+--- a/app/src/main/res/values/design_strings.xml
++++ b/app/src/main/res/values/design_strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <!-- The settings sheet's last group, about the app rather than about mirroring. -->
+-    <string name="settings_about">About</string>
+-    <string name="field_ip_help">Shown on the other phone under Wireless debugging.</string>
++    <string name="settings_about">Acerca de la aplicación</string>
++    <string name="field_ip_help">Ingresá la dirección del dispositivo Android que querés conectar.</string>
+ </resources>
+diff --git a/app/src/main/res/values/device_list_strings.xml b/app/src/main/res/values/device_list_strings.xml
+index 5ab9c56aae60ef310ba26ad6f700b98272982d0d..96fee62545c8a27c4103f8793d34ba4182404de9 100644
+--- a/app/src/main/res/values/device_list_strings.xml
++++ b/app/src/main/res/values/device_list_strings.xml
+@@ -1,15 +1,15 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="device_list_search">Search devices</string>
+-    <string name="device_list_search_hint">Name, host, or address</string>
+-    <string name="device_list_clear_search">Clear device search</string>
+-    <string name="device_list_no_matches">No matching devices. Try a different name, host, or address.</string>
+-    <string name="device_list_show_pairing_help">Show wireless debugging setup</string>
+-    <string name="device_list_hide_pairing_help">Hide wireless debugging setup</string>
+-    <string name="device_list_connect">Connect to %1$s</string>
+-    <string name="device_list_add_favorite">Add %1$s to favorites</string>
+-    <string name="device_list_remove_favorite">Remove %1$s from favorites</string>
+-    <string name="device_list_more_actions">More actions for %1$s</string>
+-    <string name="device_list_settings_action">Change settings for %1$s</string>
+-    <string name="device_list_remove">Remove</string>
++    <string name="device_list_search">Buscar dispositivos</string>
++    <string name="device_list_search_hint">Nombre, servidor o dirección</string>
++    <string name="device_list_clear_search">Borrar búsqueda</string>
++    <string name="device_list_no_matches">No hay coincidencias. Probá otro nombre, servidor o dirección.</string>
++    <string name="device_list_show_pairing_help">Ver cómo configurar la depuración inalámbrica</string>
++    <string name="device_list_hide_pairing_help">Ocultar cómo configurar la depuración inalámbrica</string>
++    <string name="device_list_connect">Conectar a %1$s</string>
++    <string name="device_list_add_favorite">Agregar %1$s a favoritos</string>
++    <string name="device_list_remove_favorite">Quitar %1$s de favoritos</string>
++    <string name="device_list_more_actions">Más acciones para %1$s</string>
++    <string name="device_list_settings_action">Cambiar ajustes de %1$s</string>
++    <string name="device_list_remove">Quitar</string>
+ </resources>
+diff --git a/app/src/main/res/values/device_settings_strings.xml b/app/src/main/res/values/device_settings_strings.xml
+index ad98360893ddefac872e54ca424132394cc27d4c..ea7f931e13adafb2b092d2160d9e75e1a0722516 100644
+--- a/app/src/main/res/values/device_settings_strings.xml
++++ b/app/src/main/res/values/device_settings_strings.xml
+@@ -1,16 +1,16 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="device_settings">Device settings</string>
+-    <string name="device_settings_title">Device settings: %1$s</string>
+-    <string name="device_settings_use_global">Use global settings</string>
+-    <string name="device_settings_global_summary">Global settings</string>
+-    <string name="device_settings_global_defaults">Global defaults</string>
++    <string name="device_settings">Ajustes del dispositivo</string>
++    <string name="device_settings_title">Ajustes de %1$s</string>
++    <string name="device_settings_use_global">Usar los ajustes generales</string>
++    <string name="device_settings_global_summary">Ajustes generales</string>
++    <string name="device_settings_global_defaults">Ajustes generales</string>
+     <string name="device_settings_custom_summary">%1$d px · %2$d fps · %3$s</string>
+-    <string name="device_settings_audio_on">Audio on</string>
+-    <string name="device_settings_audio_off">Audio off</string>
+-    <string name="device_settings_global_help">Uses the current global mirroring settings. Switch off to customize this device.</string>
+-    <string name="device_settings_custom_help">Only this device uses these settings. Enable global settings and Save to reset this profile.</string>
+-    <string name="device_settings_calibration_help">Touch calibration is saved separately for each orientation. Adjust it with Calibrate during a session.</string>
+-    <string name="device_settings_reconnect_help">Saving does not change the running stream. Reconnect to apply these settings.</string>
+-    <string name="device_settings_unsupported_codec">This phone has no decoder for %1$s. The saved choice is kept; select a supported codec before connecting.</string>
++    <string name="device_settings_audio_on">Audio activado</string>
++    <string name="device_settings_audio_off">Audio desactivado</string>
++    <string name="device_settings_global_help">Usa los ajustes generales de duplicación. Desactivá esta opción para personalizar este dispositivo.</string>
++    <string name="device_settings_custom_help">Estos ajustes se aplican solo a este dispositivo. Para restablecer el perfil, activá los ajustes generales y guardá.</string>
++    <string name="device_settings_calibration_help">La calibración táctil se guarda por orientación. Podés cambiarla con Calibrar durante una sesión.</string>
++    <string name="device_settings_reconnect_help">Los cambios se aplican cuando vuelvas a conectar.</string>
++    <string name="device_settings_unsupported_codec">Este teléfono no puede decodificar %1$s. Se conserva el ajuste guardado. Elegí un códec compatible antes de conectar.</string>
+ </resources>
+diff --git a/app/src/main/res/values/playback_settings_strings.xml b/app/src/main/res/values/playback_settings_strings.xml
+index d900527b9960bc36d24f2818cfae29a6ba55470b..17987f31ba5a229557e789cfc115d6855e22faeb 100644
+--- a/app/src/main/res/values/playback_settings_strings.xml
++++ b/app/src/main/res/values/playback_settings_strings.xml
+@@ -1,25 +1,25 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="settings_saving">Saving\u2026</string>
+-    <string name="setting_playback_sync">Playback timing</string>
+-    <string name="setting_sync_low_latency">Low latency</string>
+-    <string name="setting_sync_synchronized">Synchronized</string>
+-    <string name="setting_sync_help">Low latency prioritizes responsiveness. When audio is available, synchronized playback delays video to align with audio, adding viewing latency. Prefer it for watching rather than fast interaction.</string>
+-    <string name="setting_audio_buffer">Audio buffer</string>
+-    <string name="setting_audio_buffer_automatic">Automatic</string>
+-    <string name="setting_audio_buffer_automatic_summary">Automatic audio buffer</string>
++    <string name="settings_saving">Guardando…</string>
++    <string name="setting_playback_sync">Sincronización de audio y video</string>
++    <string name="setting_sync_low_latency">Baja latencia</string>
++    <string name="setting_sync_synchronized">Sincronizado</string>
++    <string name="setting_sync_help">Baja latencia prioriza la respuesta al toque. El modo sincronizado retrasa el video para alinearlo con el audio.</string>
++    <string name="setting_audio_buffer">Búfer de audio</string>
++    <string name="setting_audio_buffer_automatic">Automático</string>
++    <string name="setting_audio_buffer_automatic_summary">Búfer de audio automático</string>
+     <string name="setting_audio_buffer_preset">%1$d ms</string>
+-    <string name="setting_audio_buffer_value">Audio buffer: %1$d ms</string>
+-    <string name="setting_audio_buffer_help">Automatic preserves the current codec default. Select a preset, then tune from 20 to 250 ms. Larger buffers may smooth audio but add latency. This setting is kept when audio forwarding is off.</string>
+-    <string name="setting_sync_offset_value">Video delay adjustment: %1$+d ms</string>
+-    <string name="setting_sync_offset_help">Used only in synchronized mode. Positive values delay video further; negative values reduce video delay. Range: \u2212200 to +200 ms. Switching modes keeps this adjustment.</string>
+-    <string name="setting_sync_offset_decrease">Reduce video delay by 1 ms</string>
+-    <string name="setting_sync_offset_increase">Increase video delay by 1 ms</string>
+-    <string name="setting_sync_offset_reset">Reset delay adjustment</string>
+-    <string name="setting_auto_reconnect">Automatically reconnect</string>
+-    <string name="setting_auto_reconnect_help">Off by default. Retry lost connections a limited number of times with increasing delays. Leaving the mirroring screen or canceling stops retries.</string>
+-    <string name="setting_auto_reconnect_on">Automatic reconnect on</string>
+-    <string name="setting_auto_reconnect_off">Automatic reconnect off</string>
+-    <string name="setting_playback_apply_help">Saved playback and reconnect changes take effect when you next connect or reconnect.</string>
++    <string name="setting_audio_buffer_value">Búfer de audio: %1$d ms</string>
++    <string name="setting_audio_buffer_help">Automático usa el valor del códec. Podés ajustar entre 20 y 250 ms. Un búfer mayor puede evitar cortes y agregar latencia.</string>
++    <string name="setting_sync_offset_value">Ajuste del retraso de video: %1$+d ms</string>
++    <string name="setting_sync_offset_help">Solo en modo sincronizado. Los valores positivos agregan retraso al video y los negativos lo reducen. Rango de −200 a +200 ms.</string>
++    <string name="setting_sync_offset_decrease">Reducir el retraso de video 1 ms</string>
++    <string name="setting_sync_offset_increase">Aumentar el retraso de video 1 ms</string>
++    <string name="setting_sync_offset_reset">Restablecer el retraso de video</string>
++    <string name="setting_auto_reconnect">Reconectar automáticamente</string>
++    <string name="setting_auto_reconnect_help">Reintenta tras una desconexión, con pausas crecientes. Los reintentos se detienen al salir de la pantalla o cancelar.</string>
++    <string name="setting_auto_reconnect_on">Reconexión automática activada</string>
++    <string name="setting_auto_reconnect_off">Reconexión automática desactivada</string>
++    <string name="setting_playback_apply_help">Los cambios de reproducción y reconexión se aplican al volver a conectar.</string>
+     <string name="setting_playback_summary">%1$s · %2$s · %3$s</string>
+ </resources>
+diff --git a/app/src/main/res/values/profile_tools_strings.xml b/app/src/main/res/values/profile_tools_strings.xml
+index 4819fce5910634345644c72b00b6ab5b9e13c392..4e356c10f6f6dc494cd44031ece297c35e96be98 100644
+--- a/app/src/main/res/values/profile_tools_strings.xml
++++ b/app/src/main/res/values/profile_tools_strings.xml
+@@ -6,7 +6,7 @@
+     <string name="profile_tools_export_title">Save a configuration backup?</string>
+     <string name="profile_tools_export_help">Includes saved device names and addresses, favorites, per-device settings, calibration and global defaults. ADB keys and pairing credentials are never included. The JSON file is not encrypted; save it somewhere private.</string>
+     <string name="profile_tools_export_confirm">Choose location</string>
+-    <string name="profile_tools_duplicate">Duplicate device</string>
++    <string name="profile_tools_duplicate">Duplicar perfil</string>
+     <string name="profile_tools_duplicate_name">Copy of %1$s</string>
+     <string name="profile_tools_duplicate_help">The copy keeps this device\'s settings and calibration but has an independent identity. Change its name or address as needed. Nothing is added until you save.</string>
+     <string name="profile_tools_copy_address">Copy address</string>
+diff --git a/app/src/main/res/values/record_sound_strings.xml b/app/src/main/res/values/record_sound_strings.xml
+index 967a968b82ef35ff109e1cd70bd9b25b7ace01f2..adfa81c7626a051024ef8c05de6250b4e901043f 100644
+--- a/app/src/main/res/values/record_sound_strings.xml
++++ b/app/src/main/res/values/record_sound_strings.xml
+@@ -19,5 +19,5 @@
+     <!-- The finished recording's length and what it holds, for example "0:42 with sound". -->
+     <string name="recording_summary_with_sound">%1$s with sound</string>
+     <string name="recording_summary_picture_only">%1$s, picture only</string>
+-    <string name="audio_codec_recording_hint">Recordings include sound with AAC. Other sound asks to reconnect with AAC when you record.</string>
++    <string name="audio_codec_recording_hint">Las grabaciones incluyen sonido con AAC. Si usás otro códec, la app te pedirá reconectar con AAC al grabar.</string>
+ </resources>
 diff --git a/app/src/main/res/values/release_ui_strings.xml b/app/src/main/res/values/release_ui_strings.xml
-index e1cc81551a1ff780d93cdb38ed10bd1aadd1045b..440c7f2dc23175f401893e4d4f10b67d4023d420 100644
+index e1cc81551a1ff780d93cdb38ed10bd1aadd1045b..7a0e33b908c855eab329bf4681b02de70a2dd9c0 100644
 --- a/app/src/main/res/values/release_ui_strings.xml
 +++ b/app/src/main/res/values/release_ui_strings.xml
-@@ -19,7 +19,7 @@
-     <string name="release_connection_heading">Connection recovery</string>
-     <string name="release_device_heading">Remote device</string>
-     <string name="release_input_heading">Touch and gestures</string>
+@@ -1,59 +1,59 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="release_devices_title">Your devices</string>
+-    <string name="release_search_section">Search results</string>
+-    <string name="release_setup_subtitle">Pair once, then connect wirelessly.</string>
+-    <string name="release_setup_step_one">1. On the other phone</string>
+-    <string name="release_setup_step_one_help">Open Developer options → Wireless debugging → Pair device with pairing code.</string>
+-    <string name="release_setup_step_two">2. Pair and add a device</string>
+-    <string name="release_setup_step_two_help">Pair here with the code and pairing port. Then add the connection address shown on the other phone.</string>
+-    <string name="release_legacy_setup">Older Android? Connect by USB to a computer, run adb tcpip 5555, then add the address here. That connection is not encrypted, so use it only on a network you trust.</string>
+-    <string name="release_empty_title">Bring your other screen here</string>
+-    <string name="release_empty_body">Add an authorized Android device to view and control it. Your settings and calibration stay with each saved profile.</string>
+-    <string name="release_no_matches_title">No devices found</string>
+-    <string name="release_no_matches_action">Clear search</string>
+-    <string name="release_custom_profile">Custom profile</string>
+-    <string name="release_video_heading">Picture quality</string>
+-    <string name="release_video_help">Balance detail, smoothness, and network use.</string>
+-    <string name="release_audio_heading">Sound</string>
+-    <string name="release_connection_heading">Connection recovery</string>
+-    <string name="release_device_heading">Remote device</string>
+-    <string name="release_input_heading">Touch and gestures</string>
 -    <string name="release_controls_device">Device</string>
+-    <string name="release_control_copy">Copy</string>
+-    <string name="release_control_cut">Cut</string>
+-    <string name="release_control_paste">Paste</string>
++    <string name="release_devices_title">Tus dispositivos</string>
++    <string name="release_search_section">Resultados de búsqueda</string>
++    <string name="release_setup_subtitle">Vinculá una vez y conectate por Wi-Fi.</string>
++    <string name="release_setup_step_one">1. En el otro teléfono</string>
++    <string name="release_setup_step_one_help">Abrí Opciones de desarrollador → Depuración inalámbrica → Vincular con código.</string>
++    <string name="release_setup_step_two">2. Vinculá y agregá el dispositivo</string>
++    <string name="release_setup_step_two_help">Ingresá el código y el puerto de vinculación. Después agregá la dirección de conexión que muestra el otro teléfono.</string>
++    <string name="release_legacy_setup">En versiones anteriores de Android, conectá el dispositivo por USB a una computadora, ejecutá adb tcpip 5555 y agregá aquí su dirección. Usá este método solo en una red de confianza, porque esa conexión no está cifrada.</string>
++    <string name="release_empty_title">Conectá otro Android</string>
++    <string name="release_empty_body">Agregá un Android autorizado para ver y controlar su pantalla. Los ajustes y la calibración se guardan en cada perfil.</string>
++    <string name="release_no_matches_title">No se encontraron dispositivos</string>
++    <string name="release_no_matches_action">Borrar búsqueda</string>
++    <string name="release_custom_profile">Perfil personalizado</string>
++    <string name="release_video_heading">Calidad de imagen</string>
++    <string name="release_video_help">Equilibrá el detalle, la fluidez y el uso de la red.</string>
++    <string name="release_audio_heading">Sonido</string>
++    <string name="release_connection_heading">Reconexión</string>
++    <string name="release_device_heading">Dispositivo remoto</string>
++    <string name="release_input_heading">Toques y gestos</string>
 +    <string name="release_controls_device">Dispositivo</string>
-     <string name="release_control_copy">Copy</string>
-     <string name="release_control_cut">Cut</string>
-     <string name="release_control_paste">Paste</string>
-@@ -40,7 +40,7 @@
-     <string name="release_connecting_title">Connecting your screen</string>
-     <string name="mirror_surface_description">Mirrored screen of %1$s. Touches and swipes here are sent to that device.</string>
-     <string name="release_connecting_help">Keep the other device unlocked. Approve its debugging prompt if asked.</string>
++    <string name="release_control_copy">Copiar</string>
++    <string name="release_control_cut">Cortar</string>
++    <string name="release_control_paste">Pegar</string>
+     <string name="release_control_audio">Audio</string>
+-    <string name="release_control_details">Details</string>
+-    <string name="release_control_record">Record</string>
+-    <string name="release_control_screenshot">Screenshot</string>
+-    <string name="release_control_notifications">Alerts</string>
+-    <string name="release_control_quick_settings">Quick settings</string>
+-    <string name="release_control_collapse_panels">Close panels</string>
+-    <string name="release_control_apps">Apps</string>
+-    <string name="release_control_settings">Settings</string>
+-    <string name="release_control_less">Volume −</string>
+-    <string name="release_control_more">Volume +</string>
+-    <string name="release_control_screen_off">Screen off</string>
+-    <string name="release_control_screen_on">Screen on</string>
+-    <string name="release_audio_muted">Muted</string>
+-    <string name="release_connecting_title">Connecting your screen</string>
+-    <string name="mirror_surface_description">Mirrored screen of %1$s. Touches and swipes here are sent to that device.</string>
+-    <string name="release_connecting_help">Keep the other device unlocked. Approve its debugging prompt if asked.</string>
 -    <string name="release_connection_failed">Could not connect</string>
-+    <string name="release_connection_failed">No se pudo conectar</string>
-     <string name="release_connection_check">Check the address, wireless debugging, and that both devices can reach each other.</string>
-     <string name="setting_preset">Responsiveness</string>
-     <string name="setting_preset_responsive">Most responsive</string>
-@@ -56,4 +56,4 @@
-     <string name="view_zoom_reset">Fit the picture to the screen again</string>
-     <string name="view_zoom_reset_label">Fit</string>
-     <string name="view_zoom_active">Magnified %1$.1f×. Two fingers move the picture; one still reaches the device.</string>
+-    <string name="release_connection_check">Check the address, wireless debugging, and that both devices can reach each other.</string>
+-    <string name="setting_preset">Responsiveness</string>
+-    <string name="setting_preset_responsive">Most responsive</string>
+-    <string name="setting_preset_balanced">Balanced</string>
+-    <string name="setting_preset_quality">Best picture</string>
+-    <string name="setting_preset_help">A smaller picture reaches you sooner. Pick a lower setting if the mirror feels behind your finger.</string>
+-    <string name="setting_preset_custom">Custom, from the sliders below. A smaller picture reaches you sooner.</string>
+-    <string name="view_zoom_section">This screen</string>
+-    <string name="view_zoom_in">Magnify this screen</string>
+-    <string name="view_zoom_in_label">Zoom in</string>
+-    <string name="view_zoom_out">Reduce the magnification</string>
+-    <string name="view_zoom_out_label">Zoom out</string>
+-    <string name="view_zoom_reset">Fit the picture to the screen again</string>
+-    <string name="view_zoom_reset_label">Fit</string>
+-    <string name="view_zoom_active">Magnified %1$.1f×. Two fingers move the picture; one still reaches the device.</string>
 -</resources>
 \ No newline at end of file
++    <string name="release_control_details">Detalles</string>
++    <string name="release_control_record">Grabar</string>
++    <string name="release_control_screenshot">Captura de pantalla</string>
++    <string name="release_control_notifications">Notificaciones</string>
++    <string name="release_control_quick_settings">Ajustes rápidos</string>
++    <string name="release_control_collapse_panels">Cerrar paneles</string>
++    <string name="release_control_apps">Aplicaciones</string>
++    <string name="release_control_settings">Ajustes</string>
++    <string name="release_control_less">Volumen −</string>
++    <string name="release_control_more">Volumen +</string>
++    <string name="release_control_screen_off">Apagar pantalla</string>
++    <string name="release_control_screen_on">Encender pantalla</string>
++    <string name="release_audio_muted">Silenciado</string>
++    <string name="release_connecting_title">Conectando la pantalla</string>
++    <string name="mirror_surface_description">Pantalla de %1$s. Los toques y deslizamientos se envían a ese dispositivo.</string>
++    <string name="release_connecting_help">Mantené el otro dispositivo desbloqueado. Autorizá la depuración si Android lo pide.</string>
++    <string name="release_connection_failed">No se pudo conectar</string>
++    <string name="release_connection_check">Revisá la dirección, la depuración inalámbrica y la conexión entre los dos dispositivos.</string>
++    <string name="setting_preset">Tiempo de respuesta</string>
++    <string name="setting_preset_responsive">Menor latencia</string>
++    <string name="setting_preset_balanced">Equilibrado</string>
++    <string name="setting_preset_quality">Mejor imagen</string>
++    <string name="setting_preset_help">Una imagen de menor resolución llega más rápido. Bajá la calidad si los toques se sienten retrasados.</string>
++    <string name="setting_preset_custom">Personalizado con los controles de abajo. Una imagen de menor resolución llega más rápido.</string>
++    <string name="view_zoom_section">Esta pantalla</string>
++    <string name="view_zoom_in">Ampliar esta pantalla</string>
++    <string name="view_zoom_in_label">Ampliar</string>
++    <string name="view_zoom_out">Reducir la ampliación</string>
++    <string name="view_zoom_out_label">Reducir</string>
++    <string name="view_zoom_reset">Volver a ajustar la imagen a la pantalla</string>
++    <string name="view_zoom_reset_label">Ajustar</string>
++    <string name="view_zoom_active">Ampliación de %1$.1f×. Desplazá la imagen con dos dedos. Con un dedo seguís controlando el dispositivo.</string>
 +</resources>
 diff --git a/app/src/main/res/values/session_strings.xml b/app/src/main/res/values/session_strings.xml
 index 6066a4629d0591dac467d09e77d77e8294fc1c3e..eb624d7a87b676155f9497b13b1c2c58fa7c1cb9 100644
@@ -6457,27 +6804,70 @@ index 6066a4629d0591dac467d09e77d77e8294fc1c3e..eb624d7a87b676155f9497b13b1c2c58
      <string name="session_stay">Stay</string>
  </resources>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index efd063dfd051baf402e8f5f6f7fdc708c0c3b7a4..6ed7ebc83b45afcb7cc87adc1cda98740a1da24b 100644
+index efd063dfd051baf402e8f5f6f7fdc708c0c3b7a4..60e762c3f6b9f805b76b9897d47d21962cf5f1e8 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -1,6 +1,6 @@
+@@ -1,35 +1,35 @@
  <?xml version="1.0" encoding="utf-8"?>
  <resources>
 -    <string name="app_name">Scrcpy Android</string>
 +    <string name="app_name">JolufaSoft Remote</string>
  
      <!-- Device list -->
-     <string name="settings">Settings</string>
-@@ -18,7 +18,7 @@
-     <string name="port_help">Use the connection port from Wireless debugging, or 5555 after \'adb tcpip 5555\'.</string>
-     <string name="save">Save</string>
-     <string name="cancel">Cancel</string>
+-    <string name="settings">Settings</string>
+-    <string name="add_device">Add device</string>
+-    <string name="edit">Edit</string>
+-    <string name="wireless_debugging">Wireless debugging</string>
+-    <string name="pair_new_device">Pair new device</string>
++    <string name="settings">Ajustes</string>
++    <string name="add_device">Agregar dispositivo</string>
++    <string name="edit">Editar</string>
++    <string name="wireless_debugging">Depuración inalámbrica</string>
++    <string name="pair_new_device">Vincular dispositivo</string>
+ 
+     <!-- Device editor -->
+-    <string name="dialog_add_device">Add device</string>
+-    <string name="dialog_edit_device">Edit device</string>
+-    <string name="field_name_optional">Name (optional)</string>
+-    <string name="field_ip_address">IP address</string>
+-    <string name="field_port">Port</string>
+-    <string name="port_help">Use the connection port from Wireless debugging, or 5555 after \'adb tcpip 5555\'.</string>
+-    <string name="save">Save</string>
+-    <string name="cancel">Cancel</string>
 -    <string name="close">Close</string>
++    <string name="dialog_add_device">Agregar dispositivo</string>
++    <string name="dialog_edit_device">Editar dispositivo</string>
++    <string name="field_name_optional">Nombre (opcional)</string>
++    <string name="field_ip_address">Dirección IP</string>
++    <string name="field_port">Puerto</string>
++    <string name="port_help">Usá el puerto de conexión que muestra la depuración inalámbrica, o 5555 después de ejecutar adb tcpip 5555.</string>
++    <string name="save">Guardar</string>
++    <string name="cancel">Cancelar</string>
 +    <string name="close">Cerrar</string>
  
      <!-- Pairing -->
-     <string name="pair_title">Pair with device</string>
-@@ -60,7 +60,7 @@
+-    <string name="pair_title">Pair with device</string>
+-    <string name="pair_help">Open Developer options \u2192 Wireless debugging \u2192 Pair device with pairing code on the target device and copy the values shown there.</string>
+-    <string name="field_pairing_port">Pairing port</string>
+-    <string name="field_pairing_code">Pairing code</string>
+-    <string name="pair">Pair</string>
+-    <string name="pairing_in_progress">Pairing\u2026</string>
+-    <string name="pair_success">Paired with %1$s. Now connect using the port shown under Wireless debugging.</string>
+-    <string name="pair_failed">Pairing failed</string>
+-    <string name="pair_rejected">The device rejected the pairing request. Check the code and try again.</string>
++    <string name="pair_title">Vincular dispositivo</string>
++    <string name="pair_help">En el otro dispositivo, abrí Opciones de desarrollador → Depuración inalámbrica → Vincular con código y copiá los datos que aparecen.</string>
++    <string name="field_pairing_port">Puerto de vinculación</string>
++    <string name="field_pairing_code">Código de vinculación</string>
++    <string name="pair">Vincular</string>
++    <string name="pairing_in_progress">Vinculando…</string>
++    <string name="pair_success">Dispositivo %1$s vinculado. Conectate con el puerto que aparece en Depuración inalámbrica.</string>
++    <string name="pair_failed">No se pudo vincular</string>
++    <string name="pair_rejected">El dispositivo rechazó la vinculación. Revisá el código e intentá de nuevo.</string>
+ 
+     <!-- Deep link confirmation -->
+     <string name="link_confirm_title">Connect to this device?</string>
+@@ -60,57 +60,57 @@
      <string name="link_request_keep_active_on">the device kept active</string>
      <string name="link_request_keep_active_off">the device not kept active</string>
      <string name="link_confirm_warning">Only continue if you recognise this address.</string>
@@ -6485,18 +6875,144 @@ index efd063dfd051baf402e8f5f6f7fdc708c0c3b7a4..6ed7ebc83b45afcb7cc87adc1cda9874
 +    <string name="connect">Conectar</string>
  
      <!-- Settings -->
-     <string name="settings_title">Mirroring settings</string>
-@@ -110,7 +110,7 @@
-     <string name="capture_orientation_lock_90">Lock 90°</string>
-     <string name="capture_orientation_lock_180">Lock 180°</string>
-     <string name="capture_orientation_lock_270">Lock 270°</string>
+-    <string name="settings_title">Mirroring settings</string>
+-    <string name="setting_max_resolution">Max resolution: %1$d px</string>
+-    <string name="setting_bit_rate">Bit rate: %1$d Mbps</string>
+-    <string name="setting_audio_bit_rate">Audio quality: %1$d kbps</string>
+-    <string name="setting_audio_bit_rate_help">Higher suits music and games; lower saves bandwidth on a slow link. Applies on the next connection.</string>
+-    <string name="setting_clipboard_autosync">Sync clipboards automatically</string>
+-    <string name="setting_clipboard_autosync_help">Copies what you copy on the device to this phone on its own, and sends this phone\'s clipboard over when you press Ctrl+V on a keyboard, unless the device copied something newer. Turn it off to keep each clipboard private; Copy, Cut and Paste still work when you ask for them.</string>
+-    <string name="setting_max_fps">Max FPS: %1$d</string>
+-    <string name="setting_video_codec">Video codec</string>
+-    <string name="setting_capture_orientation">Capture orientation</string>
+-    <string name="setting_capture_orientation_help">Locking keeps the mirrored image from turning when the other device is rotated. The device still rotates; only what it sends is held steady. Takes effect on the next connection.</string>
+-    <string name="setting_virtual_display">Mirror a separate virtual display</string>
+-    <string name="setting_virtual_display_help">Creates a new display on the remote device and mirrors that instead of its screen, so the device stays usable and its own screen stays private. Needs Android 11 or newer there, and works best on Android 14 or newer. The new display starts empty, so use Apps to open something on it. Takes effect on the next connection.</string>
+-    <string name="setting_virtual_display_size">Size and density</string>
++    <string name="settings_title">Ajustes de duplicación</string>
++    <string name="setting_max_resolution">Resolución máxima: %1$d px</string>
++    <string name="setting_bit_rate">Tasa de bits: %1$d Mbps</string>
++    <string name="setting_audio_bit_rate">Calidad del audio: %1$d kbps</string>
++    <string name="setting_audio_bit_rate_help">Una tasa mayor favorece música y juegos. Una menor usa menos datos. Se aplica al volver a conectar.</string>
++    <string name="setting_clipboard_autosync">Sincronizar portapapeles automáticamente</string>
++    <string name="setting_clipboard_autosync_help">Envía a este teléfono lo que copiás en el dispositivo remoto. Ctrl+V comparte el portapapeles local si el remoto no tiene una copia más reciente. Las acciones manuales siguen disponibles.</string>
++    <string name="setting_max_fps">FPS máximos: %1$d</string>
++    <string name="setting_video_codec">Códec de video</string>
++    <string name="setting_capture_orientation">Orientación de captura</string>
++    <string name="setting_capture_orientation_help">Bloquea la orientación del video que se recibe, aunque el otro dispositivo gire. Se aplica al volver a conectar.</string>
++    <string name="setting_virtual_display">Duplicar una pantalla virtual</string>
++    <string name="setting_virtual_display_help">Crea una pantalla separada en el Android remoto y transmite esa pantalla. Requiere Android 11 o posterior y funciona mejor desde Android 14. La pantalla nueva empieza vacía. Abrí una aplicación desde Aplicaciones. Se aplica al volver a conectar.</string>
++    <string name="setting_virtual_display_size">Tamaño y densidad</string>
+     <string name="setting_virtual_display_size_hint">1280x720/240</string>
+-    <string name="setting_virtual_display_size_help">Leave blank to match the remote device. Use 1280x720, /240 or 1280x720/240.</string>
+-    <string name="setting_start_app">Open an app when connecting</string>
+-    <string name="setting_start_app_help">Opens this app on the remote device as soon as the session is ready. Useful with a virtual display, which starts empty.</string>
+-    <string name="setting_start_app_field">Package name</string>
++    <string name="setting_virtual_display_size_help">Dejá el campo vacío para usar los valores del dispositivo remoto. Formatos: 1280x720, /240 o 1280x720/240.</string>
++    <string name="setting_start_app">Abrir una aplicación al conectar</string>
++    <string name="setting_start_app_help">Abre la aplicación en el dispositivo remoto en cuanto la sesión esté lista.</string>
++    <string name="setting_start_app_field">Nombre del paquete</string>
+     <string name="setting_start_app_hint">com.example.app</string>
+-    <string name="setting_start_app_field_help">Each row in Apps shows its package name underneath.</string>
+-    <string name="setting_start_app_hint_error">Enter a package name such as com.example.app</string>
++    <string name="setting_start_app_field_help">El nombre del paquete aparece debajo de cada aplicación en la lista.</string>
++    <string name="setting_start_app_hint_error">Ingresá un paquete como com.example.app.</string>
+     <string name="start_app_failed">%1$s could not be opened on the device.</string>
+-    <string name="audio_source_output">Device audio</string>
+-    <string name="audio_source_mic">Microphone</string>
+-    <string name="audio_source_playback">Playback capture</string>
+-    <string name="audio_source_mic_unprocessed">Microphone, unprocessed</string>
+-    <string name="audio_source_mic_unprocessed_detail">Raw sound, without noise suppression or gain control</string>
+-    <string name="audio_source_mic_camcorder">Microphone for video</string>
+-    <string name="audio_source_mic_camcorder_detail">Tuned for recording video, facing the way the camera does where the device supports it</string>
+-    <string name="audio_source_mic_voice_recognition">Microphone for speech recognition</string>
+-    <string name="audio_source_mic_voice_recognition_detail">Tuned for dictation and voice commands</string>
+-    <string name="audio_source_mic_voice_communication">Microphone for calls</string>
+-    <string name="audio_source_mic_voice_communication_detail">Echo cancelling and noise suppression, as in a voice or video call</string>
+-    <string name="audio_source_voice_performance">Microphone for live performance</string>
+-    <string name="audio_source_voice_performance_detail">Low latency for singing or playing along; Android 10 or later</string>
+-    <string name="audio_source_voice_call">Phone call, both sides</string>
+-    <string name="audio_source_voice_call_uplink">Phone call, your side</string>
+-    <string name="audio_source_voice_call_downlink">Phone call, other side</string>
+-    <string name="audio_source_privileged_detail">Most devices allow this only to system apps; obtain all consents required by law</string>
+-    <string name="audio_source_privileged_refused">The device refused %1$s. Most devices allow call audio only to system apps; choose another audio source.</string>
+-    <string name="capture_orientation_follow">Follow device</string>
+-    <string name="capture_orientation_lock_current">Lock current</string>
+-    <string name="capture_orientation_lock_0">Lock 0°</string>
+-    <string name="capture_orientation_lock_90">Lock 90°</string>
+-    <string name="capture_orientation_lock_180">Lock 180°</string>
+-    <string name="capture_orientation_lock_270">Lock 270°</string>
 -    <string name="control_send_file">Send a file to the device</string>
++    <string name="audio_source_output">Audio del dispositivo</string>
++    <string name="audio_source_mic">Micrófono</string>
++    <string name="audio_source_playback">Captura de reproducción</string>
++    <string name="audio_source_mic_unprocessed">Micrófono sin procesar</string>
++    <string name="audio_source_mic_unprocessed_detail">Sonido sin supresión de ruido ni ajuste de ganancia.</string>
++    <string name="audio_source_mic_camcorder">Micrófono para video</string>
++    <string name="audio_source_mic_camcorder_detail">Optimizado para video. Usa la orientación de la cámara cuando el dispositivo lo permite.</string>
++    <string name="audio_source_mic_voice_recognition">Micrófono para reconocimiento de voz</string>
++    <string name="audio_source_mic_voice_recognition_detail">Optimizado para dictado y comandos de voz.</string>
++    <string name="audio_source_mic_voice_communication">Micrófono para llamadas</string>
++    <string name="audio_source_mic_voice_communication_detail">Reduce el eco y el ruido como en una llamada de voz o video.</string>
++    <string name="audio_source_voice_performance">Micrófono para actuación en vivo</string>
++    <string name="audio_source_voice_performance_detail">Baja latencia para cantar o tocar. Requiere Android 10 o posterior.</string>
++    <string name="audio_source_voice_call">Llamada, ambos lados</string>
++    <string name="audio_source_voice_call_uplink">Llamada, audio propio</string>
++    <string name="audio_source_voice_call_downlink">Llamada, audio de la otra persona</string>
++    <string name="audio_source_privileged_detail">La mayoría de los dispositivos reserva esta opción a las aplicaciones de sistema. Obtené el consentimiento que corresponda.</string>
++    <string name="audio_source_privileged_refused">El dispositivo rechazó %1$s. La mayoría solo permite capturar llamadas desde aplicaciones de sistema. Elegí otra fuente.</string>
++    <string name="capture_orientation_follow">Seguir el dispositivo</string>
++    <string name="capture_orientation_lock_current">Bloquear la orientación actual</string>
++    <string name="capture_orientation_lock_0">Bloquear a 0°</string>
++    <string name="capture_orientation_lock_90">Bloquear a 90°</string>
++    <string name="capture_orientation_lock_180">Bloquear a 180°</string>
++    <string name="capture_orientation_lock_270">Bloquear a 270°</string>
 +    <string name="control_send_file">Enviar archivo</string>
      <string name="release_control_send_file">Send file</string>
      <string name="send_file_title">Sending a file</string>
      <string name="send_file_progress">%1$s of %2$s</string>
-@@ -155,9 +155,9 @@
-     <string name="setting_edge_gestures_help">Reserves the middle of each side edge for the remote device. Turn this off to give your own phone\'s back gesture the whole edge back.</string>
+@@ -133,31 +133,31 @@
+     <string name="share_preparing">Getting the file ready. You can pick a device now.</string>
+     <string name="share_queued">Connecting to %1$s as soon as the file is ready.</string>
+     <string name="share_interrupted">The shared file did not finish copying before the app closed. Share it again.</string>
+-    <string name="setting_forward_audio">Forward audio</string>
+-    <string name="setting_audio_source">Audio source</string>
+-    <string name="setting_audio_source_help">Device audio silences the remote speaker while mirroring. Playback capture, from Android 13, brings here what apps play and takes it off the device; apps can opt out. With scrcpy 5.0.1 that includes notifications and alarms, and Keep audio playing on the device shares media and games in both places from Android 14.</string>
+-    <string name="setting_audio_dup">Keep audio playing on the device</string>
+-    <string name="setting_background_audio">Keep playing when this app is hidden</string>
+-    <string name="setting_background_audio_help">Keeps the sound playing while the app is off screen. The session itself stays open either way, held behind its notification, so returning is instant; without this only the audio stops.</string>
+-    <string name="setting_keep_awake">Keep device awake</string>
+-    <string name="setting_keep_active">Keep device active (no global changes)</string>
+-    <string name="setting_keep_active_help">Signals user activity periodically instead of changing the device\'s own sleep setting, so it works on battery and leaves nothing behind after the session.</string>
+-    <string name="setting_show_touches">Show touches on device</string>
+-    <string name="setting_turn_screen_off">Turn device screen off</string>
+-    <string name="setting_power_off">Turn device screen off on disconnect</string>
+-    <string name="setting_touch_heading">Touch</string>
+-    <string name="setting_touch_help">If the press lands away from where you touch, nudge it here. Negative values move the press up and left. Use the arrows for single-dp accuracy.</string>
+-    <string name="setting_vertical_offset">Vertical offset</string>
+-    <string name="setting_horizontal_offset">Horizontal offset</string>
++    <string name="setting_forward_audio">Transmitir audio</string>
++    <string name="setting_audio_source">Fuente de audio</string>
++    <string name="setting_audio_source_help">La fuente Audio del dispositivo silencia el altavoz remoto. Desde Android 13, la captura de reproducción transmite el sonido de las aplicaciones compatibles. Desde Android 14 podés reproducir contenido multimedia y juegos en los dos dispositivos.</string>
++    <string name="setting_audio_dup">Reproducir audio también en el dispositivo remoto</string>
++    <string name="setting_background_audio">Reproducir audio en segundo plano</string>
++    <string name="setting_background_audio_help">Mantiene el audio al salir de la pantalla de duplicación. La sesión sigue disponible desde su notificación.</string>
++    <string name="setting_keep_awake">Mantener el dispositivo despierto</string>
++    <string name="setting_keep_active">Mantener el dispositivo activo</string>
++    <string name="setting_keep_active_help">Simula actividad periódicamente durante la sesión sin modificar el tiempo de suspensión de Android.</string>
++    <string name="setting_show_touches">Mostrar los toques en el dispositivo</string>
++    <string name="setting_turn_screen_off">Apagar la pantalla del dispositivo</string>
++    <string name="setting_power_off">Apagar la pantalla al desconectar</string>
++    <string name="setting_touch_heading">Control táctil</string>
++    <string name="setting_touch_help">Si el toque cae lejos de tu dedo, ajustá la posición. Los valores negativos lo mueven hacia arriba o a la izquierda.</string>
++    <string name="setting_vertical_offset">Desplazamiento vertical</string>
++    <string name="setting_horizontal_offset">Desplazamiento horizontal</string>
+     <string name="setting_offset_value">%1$s: %2$d dp</string>
+     <string name="setting_offset_state">%1$d dp</string>
+-    <string name="setting_edge_gestures">Send edge swipes to the device</string>
+-    <string name="setting_edge_gestures_help">Reserves the middle of each side edge for the remote device. Turn this off to give your own phone\'s back gesture the whole edge back.</string>
++    <string name="setting_edge_gestures">Enviar gestos de borde al dispositivo</string>
++    <string name="setting_edge_gestures_help">El centro de los bordes laterales controla el dispositivo remoto. Desactivá esta opción para devolverle los bordes a tu teléfono.</string>
  
      <!-- Mirroring -->
 -    <string name="disconnected">Disconnected</string>
@@ -6527,6 +7043,21 @@ index efd063dfd051baf402e8f5f6f7fdc708c0c3b7a4..6ed7ebc83b45afcb7cc87adc1cda9874
      <string name="control_collapse_panels">Close the device\'s panels</string>
      <string name="control_apps">Apps on device</string>
      <string name="apps_title">Apps on the device</string>
+@@ -195,10 +195,10 @@
+     <string name="encoders_session_only">This device is not saved, so an encoder applies to this session only and reconnects to take effect. Save the device to keep the choice.</string>
+     <string name="encoders_saved">Encoder saved. Reconnect to use it.</string>
+     <string name="encoders_save_failed">That encoder could not be saved.</string>
+-    <string name="setting_video_encoder">Video encoder</string>
+-    <string name="setting_video_encoder_help">Chosen for this device. Clear it to let the device decide again.</string>
+-    <string name="setting_video_encoder_error">Enter an encoder name such as c2.android.avc.encoder</string>
+-    <string name="setting_video_encoder_clear">Use the device default encoder</string>
++    <string name="setting_video_encoder">Codificador de video</string>
++    <string name="setting_video_encoder_help">Usa este codificador para el dispositivo. Borrá el ajuste para que Android elija automáticamente.</string>
++    <string name="setting_video_encoder_error">Ingresá un codificador como c2.android.avc.encoder.</string>
++    <string name="setting_video_encoder_clear">Usar el codificador predeterminado</string>
+     <string name="encoders_selected">In use</string>
+     <string name="encoders_current_unlisted">In use, but the device did not report it. Saving keeps it.</string>
+     <string name="encoders_hardware">hardware</string>
 @@ -247,22 +247,22 @@
      <string name="control_plus_ten">%1$s plus ten</string>
  
@@ -6556,6 +7087,23 @@ index efd063dfd051baf402e8f5f6f7fdc708c0c3b7a4..6ed7ebc83b45afcb7cc87adc1cda9874
  
      <!-- Accessible UI, explicit text sending and endpoint validation -->
      <string name="ui_retry_audio">Retry audio</string>
+@@ -294,11 +294,11 @@
+     <string name="ui_remote_enter">Enter on remote device</string>
+     <string name="ui_invalid_link_title">Invalid connection link</string>
+     <string name="ui_invalid_link_message">Use scrcpy://connect?host=192.168.1.20&amp;port=5555 or scrcpy://192.168.1.20:5555. A valid host and a port from 1 to 65535 are required. Only an omitted port defaults to 5555.\n\nA link may also name a codec, sound, size, frame rate, orientation or screen behaviour. Any value it gives has to be one this app recognises, or the whole link is refused rather than connecting with something you did not ask for.</string>
+-    <string name="ui_host_error">Enter a valid host name or IP address.</string>
+-    <string name="ui_port_error">Enter a port from 1 to 65535.</string>
+-    <string name="ui_name_length_error">Use a name with 1 to 100 characters.</string>
+-    <string name="ui_name_invisible_error">Name can\'t contain invisible or control characters</string>
+-    <string name="ui_setting_audio_codec">Audio codec</string>
++    <string name="ui_host_error">Ingresá un nombre de servidor o una dirección IP válida.</string>
++    <string name="ui_port_error">Ingresá un puerto entre 1 y 65535.</string>
++    <string name="ui_name_length_error">Usá un nombre de 1 a 100 caracteres.</string>
++    <string name="ui_name_invisible_error">El nombre debe usar caracteres visibles.</string>
++    <string name="ui_setting_audio_codec">Códec de audio</string>
+     <string name="ui_storage_issue_title">Saved data needs attention</string>
+     <string name="ui_storage_issue_message">Some saved data could not be loaded or saved completely. Review the details below. Any unsaved dialog edits remain available.</string>
+ 
 @@ -311,6 +311,5 @@
      <string name="transfer_notification_text">The connection stays open while a file is chosen and sent.</string>
      <string name="background_notification_device">Connected to %1$s</string>
