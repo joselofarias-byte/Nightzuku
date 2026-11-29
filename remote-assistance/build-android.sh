@@ -67,7 +67,7 @@ case "$mode" in
 esac
 badging=$("$sdk/build-tools/36.0.0/aapt" dump badging "$apk")
 version=$(sed -nE "s/^package: .*versionName='([^']+)'.*/\1/p" <<<"$badging")
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta)?$ ]]
 filename="JolufaSoft-Remote-$version-$mode.apk"
 install -m 644 "$apk" "$output_dir/$filename"
 (
