@@ -10,6 +10,7 @@ adb shell wm density 440
 adb shell cmd uimode night yes
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
+adb shell am force-stop com.google.android.apps.nexuslauncher
 adb logcat -c
 adb shell am start -W -n com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity
 
@@ -31,6 +32,13 @@ def tree():
 def wait_for(label, attempts=8):
     for _ in range(attempts):
         current = list(tree().iter("node"))
+        if any("Launcher isn't responding" in node.get("text", "") for node in current):
+            close = next((node for node in current if node.get("text", "").casefold() == "close app"), None)
+            if close is not None:
+                tap_node(close)
+                adb("shell", "am", "start", "-W", "-n",
+                    "com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity")
+                continue
         for node in current:
             title = " ".join((node.get("text", "") + " " + node.get("content-desc", "")).split())
             if label.casefold() in title.casefold():
@@ -41,10 +49,12 @@ def wait_for(label, attempts=8):
     print(adb("logcat", "-d", "-s", "AndroidRuntime").decode("utf-8", errors="replace")[-14000:], flush=True)
     raise RuntimeError("No se encontró la etiqueta " + label)
 
-def tap(label):
-    node = wait_for(label)
+def tap_node(node):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+def tap(label):
+    tap_node(wait_for(label))
 
 def shot(name, label):
     wait_for(label)
