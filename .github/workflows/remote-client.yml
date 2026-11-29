@@ -1,16 +1,8 @@
-name: JolufaSoft Remote Android
+name: JolufaSoft Remote 0.9.7 beta firma permanente
 on:
-  workflow_dispatch:
-    inputs:
-      release:
-        description: Firmar con la clave permanente de JolufaSoft Remote
-        type: boolean
-        default: false
   push:
-    branches: [feature/remote-assistance-prototype]
-    paths:
-      - '.github/workflows/remote-client.yml'
-      - 'remote-assistance/**'
+    branches: [build/jolufasoft-remote-0.9.7-beta-firma]
+    paths: ['.github/workflows/remote-client.yml']
 permissions:
   contents: read
 jobs:
@@ -33,18 +25,7 @@ jobs:
           for script in remote-assistance/*.sh; do
             bash -n "$script"
           done
-      - name: Probar y preparar paquete sin firma
-        if: ${{ !inputs.release }}
-        run: bash remote-assistance/build-android.sh unsigned
-      - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.release }}
-        with:
-          name: jremote-unsigned
-          path: remote-assistance/dist/unsigned/
-          if-no-files-found: error
-          retention-days: 7
       - name: Compilar APK con firma permanente
-        if: ${{ inputs.release }}
         env:
           JREMOTE_KEYSTORE_BASE64: ${{ secrets.JREMOTE_KEYSTORE_BASE64 }}
           SCRCPY_KEYSTORE_PASSWORD: ${{ secrets.JREMOTE_KEYSTORE_PASSWORD }}
@@ -63,7 +44,6 @@ jobs:
           unset JREMOTE_KEYSTORE_BASE64
           bash remote-assistance/build-android.sh release
       - uses: actions/upload-artifact@v4
-        if: ${{ inputs.release }}
         with:
           name: jremote-release
           path: |
