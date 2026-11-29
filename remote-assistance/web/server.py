@@ -240,7 +240,12 @@ class Android:
         flag = {"installed": "-3", "system": "-s"}.get(category) if isinstance(category, str) else None
         if flag is None:
             raise PanelError("Elige aplicaciones instaladas o del sistema.")
-        output = self.command("shell", "pm", "list", "packages", flag).decode("utf-8", errors="replace")
+        user = self.command("shell", "am", "get-current-user").decode("utf-8", errors="replace").strip()
+        if not re.fullmatch(r"[0-9]{1,9}", user):
+            raise PanelError("Android no devolvió el usuario activo.")
+        output = self.command("shell", "pm", "list", "packages", "--user", user, flag).decode(
+            "utf-8", errors="replace",
+        )
         packages = sorted({
             line.removeprefix("package:") for line in output.splitlines()
             if re.fullmatch(r"package:[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*", line)
