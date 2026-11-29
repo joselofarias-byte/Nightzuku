@@ -1,10 +1,11 @@
-name: JolufaSoft Remote 0.9.6 beta capturas y firma
+name: Capturas Android desde APK 0.9.6 beta ya compilado
 on:
   push:
     branches: [build/jolufasoft-remote-0.9.6-beta-capturas]
     paths: ['.github/workflows/remote-client.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
   captures:
     runs-on: ubuntu-latest
@@ -20,8 +21,19 @@ jobs:
           packages: platform-tools
       - name: Instalar Android SDK 36
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
-      - name: Compilar APK de prueba para el emulador
-        run: bash remote-assistance/build-android.sh local
+      - uses: actions/download-artifact@v4
+        with:
+          name: jremote-unsigned
+          run-id: 46232124003
+          github-token: ${{ github.token }}
+          path: prev-build
+      - name: Verificar y firmar copia temporal de emulador
+        run: |
+          set -euo pipefail
+          (cd prev-build && sha256sum -c SHA256SUMS)
+          keytool -genkeypair -keystore "$RUNNER_TEMP/emulator.jks" -storepass android -keypass android -alias emulator -dname "CN=Emulator only" -keyalg RSA -keysize 2048 -validity 1
+          mkdir -p remote-assistance/dist/local
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$RUNNER_TEMP/emulator.jks" --ks-pass pass:android --key-pass pass:android --out remote-assistance/dist/local/JolufaSoft-Remote-0.9.6-beta-local.apk prev-build/JolufaSoft-Remote-0.9.6-beta-unsigned.apk
       - name: Habilitar KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -35,102 +47,11 @@ jobs:
           target: google_apis
           profile: pixel_7
           disable-animations: true
-          script: |
-            mkdir -p screenshots
-            adb install remote-assistance/dist/local/JolufaSoft-Remote-0.9.6-beta-local.apk
-            adb shell wm size 1080x2400
-            adb shell wm density 440
-            adb shell cmd uimode night yes
-            adb shell am start -W -n com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity
-            cat >/tmp/jremote-capture.py <<'PY'
-            import re
-            import subprocess
-            import time
-            import xml.etree.ElementTree as ET
-            from pathlib import Path
-
-            def adb(*args):
-                return subprocess.check_output(["adb", *args], timeout=35)
-
-            def tree():
-                adb("shell", "uiautomator", "dump", "/sdcard/window.xml")
-                return ET.fromstring(adb("exec-out", "cat", "/sdcard/window.xml"))
-
-            def wait_for(label):
-                for _ in range(8):
-                    for node in tree().iter("node"):
-                        if label.casefold() in (node.get("text", "") + node.get("content-desc", "")).casefold():
-                            return node
-                    time.sleep(1)
-                raise RuntimeError("No se encontró la etiqueta " + label)
-
-            def tap(label):
-                node = wait_for(label)
-                x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
-                adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
-
-            def shot(name, label):
-                wait_for(label)
-                time.sleep(.35)
-                image = adb("exec-out", "screencap", "-p")
-                if not image.startswith(b"\x89PNG\r\n\x1a\n"):
-                    raise RuntimeError("Captura PNG inválida")
-                Path("screenshots", name + ".png").write_bytes(image)
-
-            shot("01-inicio", "0.9.6-beta")
-            tap("Configurar ADB de este teléfono")
-            shot("02-configuracion-adb", "Vincular este teléfono")
-            adb("shell", "input", "keyevent", "4")
-            tap("Menú")
-            shot("03-menu", "Herramientas del dispositivo")
-            tap("Herramientas del dispositivo")
-            shot("04-herramientas", "Verificar conectividad")
-            PY
-            python3 /tmp/jremote-capture.py
+          script: bash remote-assistance/capture-android.sh
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: jremote-capturas-android-0.9.6-beta
+          name: jremote-capturas-android
           path: screenshots/*.png
           if-no-files-found: error
-  release:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-      - name: Instalar Android SDK 36
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
-      - name: Compilar APK con firma permanente
-        env:
-          JREMOTE_KEYSTORE_BASE64: ${{ secrets.JREMOTE_KEYSTORE_BASE64 }}
-          SCRCPY_KEYSTORE_PASSWORD: ${{ secrets.JREMOTE_KEYSTORE_PASSWORD }}
-          SCRCPY_KEY_ALIAS: ${{ secrets.JREMOTE_KEY_ALIAS }}
-          SCRCPY_KEY_PASSWORD: ${{ secrets.JREMOTE_KEY_PASSWORD }}
-          ORG_GRADLE_PROJECT_publisherName: JolufaSoft
-          ORG_GRADLE_PROJECT_publisherEmail: ${{ vars.JREMOTE_PUBLISHER_EMAIL }}
-          ORG_GRADLE_PROJECT_privacyPolicyUrl: ${{ vars.JREMOTE_PRIVACY_POLICY_URL }}
-        run: |
-          set -euo pipefail
-          : "${JREMOTE_KEYSTORE_BASE64:?Falta configurar la clave permanente de JolufaSoft Remote}"
-          umask 077
-          export SCRCPY_KEYSTORE="$RUNNER_TEMP/jremote-release.jks"
-          trap 'rm -f -- "$SCRCPY_KEYSTORE"' EXIT
-          printf '%s' "$JREMOTE_KEYSTORE_BASE64" | base64 --decode > "$SCRCPY_KEYSTORE"
-          unset JREMOTE_KEYSTORE_BASE64
-          bash remote-assistance/build-android.sh release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: jremote-release
-          path: |
-            remote-assistance/dist/*.apk
-            remote-assistance/dist/SHA256SUMS
-            remote-assistance/dist/upstream-commit.txt
-          if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
