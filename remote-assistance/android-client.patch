@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392f51edbac8bcf8e771903251cc5aca5046..11214108a88649fc629bc6ce1d35cd67ef9115a3 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..b97dda8e53d68f15d92da050096db9a8eaa3cc88 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,7 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -20,8 +20,8 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..11214108a88649fc629bc6ce1d35cd67
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 17
-+        versionName = "0.9.6-beta"
++        versionCode = 18
++        versionName = "0.9.7-beta"
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          buildConfigField("String", "PUBLISHER_NAME", buildConfigString(publisherName))
          buildConfigField("String", "PUBLISHER_EMAIL", buildConfigString(publisherEmail))
@@ -2684,16 +2684,17 @@ index 0000000000000000000000000000000000000000..edff89543ab3f0cc33301da07b1bad6a
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/LocalAdb.kt b/app/src/main/java/com/scrcpy/remote/assist/LocalAdb.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..4e33c1f174ddfcf98adce588121aaaecb02be756
+index 0000000000000000000000000000000000000000..29e0519353c0b6856f5431c53c1923fb1d8261ad
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/LocalAdb.kt
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,103 @@
 +// Adapted from Nightzuku's AdbTcpController and NightDog recovery policy.
 +// Source: joselofarias-byte/Nightzuku at 14c7e3347c60cf99bc1b616dcaf21e372ad7e019.
 +// SPDX-License-Identifier: Apache-2.0
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
++import android.os.Build
 +import com.scrcpy.remote.adb.AdbDeviceConnection
 +import com.scrcpy.remote.adb.DeadlineCall
 +import java.io.IOException
@@ -2712,10 +2713,10 @@ index 0000000000000000000000000000000000000000..4e33c1f174ddfcf98adce588121aaaec
 +        context.getSharedPreferences("remote_assistance", Context.MODE_PRIVATE)
 +            .getBoolean("manageLocalAdb", false)
 +
-+    suspend fun pair(context: Context, port: Int, code: String): Boolean = transportLock.withLock {
-+        require(port in 1..65535 && code.length == 6 && code.all { it in '0'..'9' })
++    suspend fun pair(context: Context, endpoint: AdbEndpoint, code: String): Boolean = transportLock.withLock {
++        require(endpoint.port in 1..65535 && code.length == 6 && code.all { it in '0'..'9' })
 +        val paired = runInterruptible(Dispatchers.IO) {
-+            withClient(context) { it.pair(LOOPBACK, port, code) }
++            withClient(context) { it.pair(endpoint.host, endpoint.port, code) }
 +        }
 +        if (!paired) return@withLock false
 +        context.getSharedPreferences("remote_assistance", Context.MODE_PRIVATE)
@@ -2729,13 +2730,14 @@ index 0000000000000000000000000000000000000000..4e33c1f174ddfcf98adce588121aaaec
 +
 +    private suspend fun readyLocked(context: Context, port: Int, restore: Boolean): Boolean {
 +        if (authenticated(context, port)) return true
-+        if (!restore || !managed(context)) return false
++        if (!restore || !managed(context) || Build.VERSION.SDK_INT < 30) return false
++        val endpoint = NightzukuAdbDiscovery.findLocalConnection(context, DISCOVERY_TIMEOUT_MS) ?: return false
 +
 +        // Android must still provide an authorized wireless-debugging endpoint.
 +        // A daemon restart normally closes the transport before it replies.
 +        val sent = runInterruptible(Dispatchers.IO) {
 +            withClient(context) { client ->
-+                if (!client.connectTls(context, DISCOVERY_TIMEOUT_MS)) return@withClient false
++                if (!client.connect(endpoint.host, endpoint.port)) return@withClient false
 +                try {
 +                    DeadlineCall.within(
 +                        timeoutMillis = RESTART_TIMEOUT_MS,
@@ -2786,12 +2788,12 @@ index 0000000000000000000000000000000000000000..4e33c1f174ddfcf98adce588121aaaec
 +
 +    private const val VERIFY_ATTEMPTS = 8
 +    private const val VERIFY_INTERVAL_MS = 1_000L
-+    private const val DISCOVERY_TIMEOUT_MS = 4_000L
++    private const val DISCOVERY_TIMEOUT_MS = 8_000L
 +    private const val RESTART_TIMEOUT_MS = 3_000L
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/LocalAdbPairingService.kt b/app/src/main/java/com/scrcpy/remote/assist/LocalAdbPairingService.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12eb70b7b0
+index 0000000000000000000000000000000000000000..c0fe2c3ef9e2d62047102b5ec876eecd1ed72e7a
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/LocalAdbPairingService.kt
 @@ -0,0 +1,178 @@
@@ -2809,14 +2811,11 @@ index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12
 +import android.content.Intent
 +import android.content.pm.ServiceInfo
 +import android.os.Build
-+import android.os.Handler
 +import android.os.IBinder
-+import android.os.Looper
 +import androidx.core.app.ServiceCompat
 +import androidx.core.content.ContextCompat
 +import com.scrcpy.remote.R
 +import com.scrcpy.remote.ui.RemoteAssistActivity
-+import io.github.muntashirakon.adb.android.AdbMdns
 +import kotlinx.coroutines.CoroutineScope
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.Job
@@ -2829,9 +2828,8 @@ index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12
 +class LocalAdbPairingService : Service() {
 +    private val notifications by lazy { getSystemService(NotificationManager::class.java) }
 +    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-+    private val handler = Handler(Looper.getMainLooper())
-+    private var discovery: AdbMdns? = null
-+    private var pairingPort: Int? = null
++    private var discovery: NightzukuAdbDiscovery? = null
++    private var pairingEndpoint: AdbEndpoint? = null
 +    private var expiry: Job? = null
 +    private var pairing: Job? = null
 +
@@ -2841,11 +2839,11 @@ index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12
 +        when (intent?.action) {
 +            STOP -> stopSelf()
 +            REPLY -> {
-+                val port = pairingPort
++                val endpoint = pairingEndpoint
 +                val code = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(CODE)?.toString()?.trim()
-+                if (pairing?.isActive != true && port != null && code != null) {
++                if (pairing?.isActive != true && endpoint != null && code != null) {
 +                    if (code.length == 6 && code.all { it in '0'..'9' }) {
-+                        beginPairing(port, code)
++                        beginPairing(endpoint, code)
 +                    } else {
 +                        notify(R.string.assist_local_adb_bad_code, reply = true)
 +                    }
@@ -2870,14 +2868,16 @@ index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12
 +            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
 +        )
 +        try {
-+            discovery = AdbMdns(this, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { host, port ->
-+                handler.post {
-+                    if (discovery == null) return@post
-+                    pairingPort = port.takeIf { host != null && it in 1..65535 }
-+                    val found = pairingPort != null
-+                    notify(if (found) R.string.assist_local_adb_code_ready else R.string.assist_local_adb_searching, found)
++            val browser = NightzukuAdbDiscovery(this, NightzukuAdbDiscovery.TLS_PAIRING) { endpoint ->
++                if (discovery != null) {
++                    pairingEndpoint = endpoint
++                    val status = if (endpoint == null) R.string.assist_local_adb_searching
++                        else R.string.assist_local_adb_code_ready
++                    notify(status, reply = endpoint != null)
 +                }
-+            }.also { it.start() }
++            }
++            discovery = browser
++            browser.start()
 +        } catch (_: RuntimeException) {
 +            finish(R.string.assist_local_adb_pair_failed)
 +            return
@@ -2888,17 +2888,20 @@ index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12
 +        }
 +    }
 +
-+    private fun beginPairing(port: Int, code: String) {
++    private fun beginPairing(endpoint: AdbEndpoint, code: String) {
 +        stopDiscovery()
 +        expiry?.cancel()
 +        notify(R.string.assist_local_adb_pairing)
 +        pairing = scope.launch {
-+            val paired = withTimeoutOrNull(20_000) { LocalAdb.pair(this@LocalAdbPairingService, port, code) } == true
++            val paired = withTimeoutOrNull(20_000) { LocalAdb.pair(this@LocalAdbPairingService, endpoint, code) } == true
 +            if (!paired) {
 +                finish(R.string.assist_local_adb_pair_failed)
 +                return@launch
 +            }
-+            val ready = withTimeoutOrNull(35_000) { LocalAdb.ready(this@LocalAdbPairingService, 5555, true) } == true
++            val port = AssistPreferences(this@LocalAdbPairingService).profile(AssistRole.DEVICE).adbPort
++            val ready = withTimeoutOrNull(35_000) {
++                LocalAdb.ready(this@LocalAdbPairingService, port, restore = true)
++            } == true
 +            finish(if (ready) R.string.assist_local_adb_authenticated else R.string.assist_local_adb_paired)
 +        }
 +    }
@@ -2906,7 +2909,7 @@ index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12
 +    private fun stopDiscovery() {
 +        val browser = discovery
 +        discovery = null
-+        pairingPort = null
++        pairingEndpoint = null
 +        runCatching { browser?.stop() }
 +    }
 +
@@ -2955,7 +2958,6 @@ index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12
 +
 +    override fun onDestroy() {
 +        stopDiscovery()
-+        handler.removeCallbacksAndMessages(null)
 +        scope.cancel()
 +        super.onDestroy()
 +    }
@@ -2971,6 +2973,271 @@ index 0000000000000000000000000000000000000000..5dc24f73cd280b569dcc154363047b12
 +        internal fun start(activity: RemoteAssistActivity) {
 +            ContextCompat.startForegroundService(activity, Intent(activity, LocalAdbPairingService::class.java).setAction(START))
 +        }
++    }
++}
+diff --git a/app/src/main/java/com/scrcpy/remote/assist/NightzukuAdbDiscovery.kt b/app/src/main/java/com/scrcpy/remote/assist/NightzukuAdbDiscovery.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..2efd944bbc9fab808f20c359d29c99638a92887c
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/assist/NightzukuAdbDiscovery.kt
+@@ -0,0 +1,259 @@
++// Adapted from Nightzuku AdbMdns.kt at 14c7e3347c60cf99bc1b616dcaf21e372ad7e019.
++// SPDX-License-Identifier: Apache-2.0
++package com.scrcpy.remote.assist
++
++import android.content.Context
++import android.net.nsd.NsdManager
++import android.net.nsd.NsdServiceInfo
++import android.net.wifi.WifiManager
++import android.os.Build
++import android.os.Handler
++import android.os.Looper
++import android.util.Log
++import androidx.annotation.RequiresApi
++import java.io.IOException
++import java.net.InetSocketAddress
++import java.net.NetworkInterface
++import java.net.ServerSocket
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.channels.awaitClose
++import kotlinx.coroutines.flow.callbackFlow
++import kotlinx.coroutines.flow.filterNotNull
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.flow.flowOn
++import kotlinx.coroutines.withTimeoutOrNull
++
++internal data class AdbEndpoint(
++    val host: String,
++    val port: Int
++)
++
++@RequiresApi(Build.VERSION_CODES.R)
++internal class NightzukuAdbDiscovery(
++    context: Context,
++    private val serviceType: String,
++    private val onEndpoint: (AdbEndpoint?) -> Unit
++) {
++
++    private var registered = false
++    private var running = false
++    private var serviceName: String? = null
++    private val candidates = mutableSetOf<String>()
++    private val pending = ArrayDeque<NsdServiceInfo>()
++    private var resolving: String? = null
++    private var restartScheduled = false
++    private var restartAttempts = 0
++    private val handler = Handler(Looper.getMainLooper())
++    private val listener = DiscoveryListener(this)
++    private val nsdManager = checkNotNull(context.getSystemService(NsdManager::class.java))
++    private val multicast = if (Build.VERSION.SDK_INT < 34) {
++        context.applicationContext.getSystemService(WifiManager::class.java)
++            ?.createMulticastLock(TAG)?.apply { setReferenceCounted(false) }
++    } else null
++
++    fun start() {
++        if (running) return
++        multicast?.acquire()
++        running = true
++        restartAttempts = 0
++        discover()
++    }
++
++    fun stop() {
++        if (!running) return
++        running = false
++        serviceName = null
++        candidates.clear()
++        pending.clear()
++        resolving = null
++        if (multicast?.isHeld == true) multicast.release()
++        restartScheduled = false
++        restartAttempts = 0
++        handler.removeCallbacksAndMessages(null)
++        if (registered) {
++            runCatching { nsdManager.stopServiceDiscovery(listener) }
++                .onFailure { error -> Log.v(TAG, "stopServiceDiscovery failed", error) }
++        }
++    }
++
++    private fun discover() {
++        if (!running || registered) return
++        runCatching {
++            nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
++        }.onFailure { error ->
++            Log.w(TAG, "discoverServices threw for $serviceType; scheduling retry", error)
++            scheduleRestart("exception")
++        }
++    }
++
++    private fun scheduleRestart(reason: String) {
++        if (!running || restartScheduled) return
++
++        val delayMs = restartDelayMs(restartAttempts)
++        restartAttempts++
++        restartScheduled = true
++        Log.w(TAG, "Scheduling mDNS restart for $serviceType in ${delayMs}ms ($reason)")
++
++        handler.postDelayed({
++            restartScheduled = false
++            if (running && !registered) discover()
++        }, delayMs)
++    }
++
++    private fun onDiscoveryStart() {
++        registered = true
++        if (!running) {
++            runCatching { nsdManager.stopServiceDiscovery(listener) }
++            return
++        }
++        restartScheduled = false
++        restartAttempts = 0
++    }
++
++    private fun onDiscoveryStop() {
++        registered = false
++        serviceName = null
++        candidates.clear()
++        pending.clear()
++        resolving = null
++        if (running) {
++            onEndpoint(null)
++            scheduleRestart("discovery stopped unexpectedly")
++        }
++    }
++
++    private fun onStartDiscoveryFailed(errorCode: Int) {
++        registered = false
++        scheduleRestart("start failed: $errorCode")
++    }
++
++    private fun onServiceFound(info: NsdServiceInfo) {
++        if (!running || !candidates.add(info.serviceName)) return
++        pending.addLast(info)
++        resolveNext()
++    }
++
++    private fun resolveNext() {
++        if (!running || resolving != null) return
++        while (pending.isNotEmpty()) {
++            val info = pending.removeFirst()
++            if (info.serviceName !in candidates) continue
++            try {
++                resolving = info.serviceName
++                nsdManager.resolveService(info, ResolveListener(this))
++                return
++            } catch (error: RuntimeException) {
++                resolving = null
++                candidates.remove(info.serviceName)
++                Log.v(TAG, "resolveService failed", error)
++            }
++        }
++    }
++
++    private fun finishResolution(info: NsdServiceInfo, success: Boolean) {
++        if (resolving != info.serviceName) return
++        resolving = null
++        if (success) onServiceResolved(info) else candidates.remove(info.serviceName)
++        resolveNext()
++    }
++
++    private fun onServiceLost(info: NsdServiceInfo) {
++        candidates.remove(info.serviceName)
++        if (info.serviceName == serviceName) {
++            serviceName = null
++            onEndpoint(null)
++        }
++    }
++
++    private fun onServiceResolved(resolvedService: NsdServiceInfo) {
++        val host = resolvedService.host?.hostAddress ?: return
++        val port = resolvedService.port
++        if (running && port in 1..65535 && resolvedService.serviceName in candidates &&
++            isLocalAddress(host) && isPortAvailable(host, port)
++        ) {
++            serviceName = resolvedService.serviceName
++            onEndpoint(AdbEndpoint(host, port))
++        }
++    }
++
++    private fun isLocalAddress(host: String): Boolean = runCatching {
++        NetworkInterface.getNetworkInterfaces().asSequence().any { network ->
++            network.inetAddresses.asSequence().any { it.hostAddress == host }
++        }
++    }.getOrDefault(false)
++
++    private fun isPortAvailable(host: String, port: Int) = try {
++        ServerSocket().use {
++            it.bind(InetSocketAddress(host, port), 1)
++            false
++        }
++    } catch (e: IOException) {
++        true
++    }
++
++    internal class DiscoveryListener(private val adbMdns: NightzukuAdbDiscovery) : NsdManager.DiscoveryListener {
++        override fun onDiscoveryStarted(serviceType: String) {
++            Log.v(TAG, "onDiscoveryStarted: $serviceType")
++            adbMdns.handler.post { adbMdns.onDiscoveryStart() }
++        }
++
++        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
++            Log.v(TAG, "onStartDiscoveryFailed: $serviceType, $errorCode")
++            adbMdns.handler.post { adbMdns.onStartDiscoveryFailed(errorCode) }
++        }
++
++        override fun onDiscoveryStopped(serviceType: String) {
++            Log.v(TAG, "onDiscoveryStopped: $serviceType")
++            adbMdns.handler.post { adbMdns.onDiscoveryStop() }
++        }
++
++        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
++            Log.v(TAG, "onStopDiscoveryFailed: $serviceType, $errorCode")
++        }
++
++        override fun onServiceFound(serviceInfo: NsdServiceInfo) {
++            Log.v(TAG, "onServiceFound: ${serviceInfo.serviceName}")
++            adbMdns.handler.post { adbMdns.onServiceFound(serviceInfo) }
++        }
++
++        override fun onServiceLost(serviceInfo: NsdServiceInfo) {
++            Log.v(TAG, "onServiceLost: ${serviceInfo.serviceName}")
++            adbMdns.handler.post { adbMdns.onServiceLost(serviceInfo) }
++        }
++    }
++
++    internal class ResolveListener(private val adbMdns: NightzukuAdbDiscovery) : NsdManager.ResolveListener {
++        override fun onResolveFailed(nsdServiceInfo: NsdServiceInfo, errorCode: Int) {
++            Log.v(TAG, "onResolveFailed: ${nsdServiceInfo.serviceName}, $errorCode")
++            adbMdns.handler.post { adbMdns.finishResolution(nsdServiceInfo, success = false) }
++        }
++
++        override fun onServiceResolved(nsdServiceInfo: NsdServiceInfo) {
++            adbMdns.handler.post { adbMdns.finishResolution(nsdServiceInfo, success = true) }
++        }
++    }
++
++    companion object {
++        const val TLS_CONNECT = "_adb-tls-connect._tcp"
++        const val TLS_PAIRING = "_adb-tls-pairing._tcp"
++        private const val TAG = "JRemoteAdbMdns"
++
++        private const val MIN_RESTART_DELAY_MS = 2_000L
++        private const val MAX_RESTART_DELAY_MS = 30_000L
++
++        internal fun restartDelayMs(attempt: Int): Long {
++            val shift = attempt.coerceIn(0, 4)
++            return (MIN_RESTART_DELAY_MS shl shift).coerceAtMost(MAX_RESTART_DELAY_MS)
++        }
++
++        suspend fun findLocalConnection(context: Context, timeoutMs: Long): AdbEndpoint? =
++            withTimeoutOrNull(timeoutMs) {
++                callbackFlow<AdbEndpoint?> {
++                    val main = Handler(Looper.getMainLooper())
++                    val discovery = NightzukuAdbDiscovery(context, TLS_CONNECT) { trySend(it) }
++                    discovery.start()
++                    awaitClose { main.post { discovery.stop() } }
++                }.flowOn(Dispatchers.Main.immediate).filterNotNull().first()
++            }
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt b/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt
@@ -4255,10 +4522,10 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..2fdd58add84c08d5fd4061d14532404d57137dfa
+index 0000000000000000000000000000000000000000..f8f87179a04f4d76797a8a9d0aebc8db6fccbf92
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1386 @@
+@@ -0,0 +1,1353 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -4406,9 +4673,6 @@ index 0000000000000000000000000000000000000000..2fdd58add84c08d5fd4061d14532404d
 +            setPadding(dp(4), 0, 0, dp(6))
 +        })
 +        tools.button(R.string.assist_local_devices) { startActivity(Intent(this, MainActivity::class.java)) }
-+        tools.button(R.string.assist_pair_adb) {
-+            startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN_PAIRING, true))
-+        }
 +        tools.button(R.string.assist_local_adb_setup, callback = ::showLocalAdbStatus)
 +
 +        modes = layout.card()
@@ -4522,7 +4786,15 @@ index 0000000000000000000000000000000000000000..2fdd58add84c08d5fd4061d14532404d
 +                    } else {
 +                        launchLocalAdbPairing()
 +                    }
-+                }.setNeutralButton(R.string.assist_local_adb_manual) { _, _ -> showLocalAdbManualPairing() }
++                }
++                if (!authenticated && LocalAdb.managed(this@RemoteAssistActivity)) {
++                    dialog.setNeutralButton(R.string.assist_local_adb_retry) { _, _ ->
++                        runNetwork {
++                            val ready = LocalAdb.ready(this, preferences.profile(AssistRole.DEVICE).adbPort, restore = true)
++                            message(if (ready) R.string.assist_local_adb_authenticated else R.string.assist_adb_port_unreachable)
++                        }
++                    }
++                }
 +            }
 +            dialog.show()
 +        }
@@ -4537,44 +4809,6 @@ index 0000000000000000000000000000000000000000..2fdd58add84c08d5fd4061d14532404d
 +        } catch (_: IllegalStateException) {
 +            message(R.string.assist_local_adb_pair_failed)
 +        }
-+    }
-+
-+    private fun showLocalAdbManualPairing() {
-+        val content = LinearLayout(this).apply {
-+            orientation = LinearLayout.VERTICAL
-+            setPadding(dp(20), 0, dp(20), dp(12))
-+        }
-+        val portField = content.field(R.string.assist_local_adb_pairing_port, InputType.TYPE_CLASS_NUMBER)
-+        val codeField = content.field(R.string.assist_local_adb_reply, InputType.TYPE_CLASS_NUMBER).apply {
-+            filters = arrayOf(android.text.InputFilter.LengthFilter(6))
-+        }
-+        val dialog = AlertDialog.Builder(this).setTitle(R.string.assist_local_adb_manual)
-+            .setMessage(R.string.assist_local_adb_manual_help).setView(content)
-+            .setNegativeButton(android.R.string.cancel, null)
-+            .setPositiveButton(R.string.assist_local_adb_start_pairing, null).create()
-+        dialog.setOnShowListener {
-+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-+                val port = portField.text.toString().toIntOrNull()
-+                val code = codeField.text.toString()
-+                if (port == null || port !in 1..65535) {
-+                    portField.error = getString(R.string.assist_local_adb_bad_port)
-+                } else if (code.length != 6 || code.any { it !in '0'..'9' }) {
-+                    codeField.error = getString(R.string.assist_local_adb_bad_code)
-+                } else {
-+                    dialog.dismiss()
-+                    runNetwork {
-+                        val paired = LocalAdb.pair(this, port, code)
-+                        val ready = paired && LocalAdb.ready(this, preferences.profile(AssistRole.DEVICE).adbPort, restore = true)
-+                        message(when {
-+                            ready -> R.string.assist_local_adb_authenticated
-+                            paired -> R.string.assist_local_adb_paired
-+                            else -> R.string.assist_local_adb_pair_failed
-+                        })
-+                    }
-+                }
-+            }
-+        }
-+        dialog.show()
 +    }
 +
 +    private fun render() {
@@ -5741,10 +5975,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..38ede3be26028f745ad759492c124775622abff4
+index 0000000000000000000000000000000000000000..ce58eda1a24b8c67d42d7c01e1b8cd25ff1bcf86
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,258 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -5846,18 +6080,14 @@ index 0000000000000000000000000000000000000000..38ede3be26028f745ad759492c124775
 +    <string name="assist_avatar_planet">Planeta</string>
 +    <string name="assist_title">%1$s · %2$s</string>
 +    <string name="assist_local_devices">Dispositivos ADB</string>
-+    <string name="assist_pair_adb">Emparejar por Wi-Fi</string>
 +    <string name="assist_adb_port_unreachable">La aplicación todavía no puede autenticarse con el ADB local.</string>
 +    <string name="assist_adb_tools_heading">ADB y conexión local</string>
 +    <string name="assist_local_adb_setup">Configurar ADB de este teléfono</string>
-+    <string name="assist_local_adb_instructions">En Android 11 o posterior, abre Depuración inalámbrica y elige Vincular con código. Responde a la notificación de JolufaSoft Remote con ese código. Al vincular, autorizas a la aplicación a activar y recuperar el modo ADB TCP para recibir asistencia. Android puede exponer ese puerto en la red local y exige autorizar cada clave nueva.</string>
++    <string name="assist_local_adb_retry">Recuperar ADB</string>
++    <string name="assist_local_adb_instructions">En Android 11 o posterior, abre Depuración inalámbrica y elige Vincular con código. JolufaSoft Remote detecta el puerto automáticamente. Responde a la notificación solo con el código de seis dígitos. Al vincular, autorizas a la aplicación a activar y recuperar el modo ADB TCP para recibir asistencia. Android puede exponer ese puerto en la red local y exige autorizar cada clave nueva.</string>
 +    <string name="assist_local_adb_start_pairing">Vincular este teléfono</string>
-+    <string name="assist_local_adb_manual">Ingresar puerto y código</string>
-+    <string name="assist_local_adb_manual_help">Mantén abierto Vincular con código en Depuración inalámbrica, por ejemplo en pantalla dividida. Usa el puerto que aparece junto al código.</string>
-+    <string name="assist_local_adb_pairing_port">Puerto de vinculación</string>
 +    <string name="assist_local_adb_reply">Código de vinculación</string>
 +    <string name="assist_local_adb_bad_code">El código debe tener seis dígitos.</string>
-+    <string name="assist_local_adb_bad_port">Usa un puerto de 1 a 65535.</string>
 +    <string name="assist_local_adb_searching">Abre Depuración inalámbrica y elige Vincular con código.</string>
 +    <string name="assist_local_adb_code_ready">Responde aquí con el código de Android antes de cerrar el cuadro de vinculación.</string>
 +    <string name="assist_local_adb_pairing">Vinculando con Android y comprobando ADB local…</string>

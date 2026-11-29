@@ -1,4 +1,4 @@
-# JolufaSoft Remote 0.9.6-beta
+# JolufaSoft Remote 0.9.7-beta
 
 Instala el APK en ambos teléfonos y selecciona el mismo servidor en los dos. Cada teléfono asistido se registra una vez con usuario, contraseña y un nombre. En el operador, inicia sesión una vez y elige el teléfono de la lista. La aplicación registra automáticamente sus claves SSH y obtiene la huella del servidor mediante HTTPS. Las contraseñas se usan al iniciar sesión. El operador conserva un token y el teléfono asistido conserva su identidad SSH en el almacenamiento privado de la app.
 
@@ -62,19 +62,19 @@ El [panel web](web/README.md) permite seleccionar un teléfono autorizado, ver y
 
 ## Inicio de sesión y modos de asistencia
 
-Desde el inicio puedes abrir Dispositivos ADB, emparejar otros dispositivos por Wi-Fi y configurar ADB en el propio teléfono. Inicia sesión una vez. Si tu cuenta tiene permiso para ambos modos, puedes cambiar entre dar y recibir asistencia desde el inicio. Al pasar a Dar asistencia se desactiva la disponibilidad de este teléfono.
+Desde el inicio puedes abrir Dispositivos ADB o configurar ADB en el propio teléfono. Para gestionar un equipo con dirección conocida, utiliza la opción manual de Dispositivos ADB. Inicia sesión una vez. Si tu cuenta tiene permiso para ambos modos, puedes cambiar entre dar y recibir asistencia desde el inicio. Al pasar a Dar asistencia se desactiva la disponibilidad de este teléfono.
 
 El administrador puede asignar ambos modos al crear una cuenta o habilitarlos para una cuenta existente desde sus opciones. Para aplicar el cambio a una sesión abierta, cierra la sesión de esa cuenta y vuelve a iniciarla. Actualiza el relay a la versión de esta rama para habilitar ambos modos. Los relays anteriores siguen admitiendo un modo por cuenta.
 
 ## ADB integrado en el teléfono asistido
 
-En Android 11 o posterior, abre **Configurar ADB de este teléfono** y toca **Vincular este teléfono**. En **Opciones de desarrollador → Depuración inalámbrica → Vincular con código**, responde a la notificación de JolufaSoft Remote con el código de seis dígitos. Si el aviso no detecta el puerto, usa **Ingresar puerto y código** con el cuadro de Android abierto en pantalla dividida.
+En Android 11 o posterior, abre **Configurar ADB de este teléfono** y toca **Vincular este teléfono**. En **Opciones de desarrollador → Depuración inalámbrica → Vincular con código**, responde a la notificación de JolufaSoft Remote con el código de seis dígitos. La app descubre el servicio mDNS del propio teléfono. En la notificación solo se ingresa el código de Android. Si el servicio no aparece, comprueba que Depuración inalámbrica esté activa y vuelve a abrir el cuadro de vinculación.
 
 La app se autentica con una identidad propia, activa ADB TCP para el relay y comprueba que puede autenticarse en el puerto local. La activación se autoriza al vincular y Android puede hacer que el puerto también escuche en la red local. El operador se autentica con su propia clave. Acepta en el teléfono asistido la solicitud de Android si aparece.
 
 Mientras la asistencia esté activada, la app intenta restablecer la conexión. Si Android desactiva por completo la depuración inalámbrica y ADB TCP deja de responder, activa Depuración inalámbrica nuevamente desde Ajustes. Este cambio del cliente utiliza el mismo relay que la 1.6.3.
 
-El flujo de vinculación, el controlador de transporte y la política de recuperación adaptan código de Nightzuku, licencia Apache 2.0, del [commit 14c7e33](https://github.com/joselofarias-byte/Nightzuku/commit/14c7e3347c60cf99bc1b616dcaf21e372ad7e019).
+El descubridor mDNS se porta de AdbMdns de Nightzuku y se usa tanto en la vinculación como en la recuperación del teléfono. El controlador de transporte y los reintentos reutilizan la lógica de AdbTcpController y NightDog; el proceso de arranque propio de Shizuku no forma parte de JolufaSoft Remote. Los componentes adaptados usan código de Nightzuku, licencia Apache 2.0, del [commit 14c7e33](https://github.com/joselofarias-byte/Nightzuku/commit/14c7e3347c60cf99bc1b616dcaf21e372ad7e019).
 
 ## Aplicaciones en el teléfono asistido
 
