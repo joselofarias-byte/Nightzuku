@@ -62,7 +62,6 @@ class Relay:
             for record in self.state[collection].values():
                 record.setdefault("account", role)
         self.failures = {}
-        self.invites = {}
         self.alerts = {}
         self.presence_path = directory / "presence.json"
         self.presence = json.loads(self.presence_path.read_text()) if self.presence_path.exists() else {}
@@ -160,42 +159,6 @@ class Relay:
             roles = (requested,)
             keys = {requested: public_key(data["publicKey"])}
 
-        return self.enroll(username, roles, keys, data, unified)
-
-    def create_invite(self, principal):
-        if principal != OPERATOR or not self.accounts.get(principal, {}).get("enabled"):
-            return 403, {}
-        if not self.accounts.get(DEVICE, {}).get("enabled"):
-            return 409, {}
-        now = time.monotonic()
-        self.invites = {digest: expires for digest, expires in self.invites.items() if expires > now}
-        if len(self.invites) >= 32:
-            return 429, {}
-        code = secrets.token_urlsafe(32)
-        self.invites[hashlib.sha256(code.encode()).hexdigest()] = now + 300
-        return 200, {"invite": code}
-
-    def redeem_invite(self, data):
-        code = data.get("invite")
-        if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", code):
-            return 410, {}
-        digest = hashlib.sha256(code.encode()).hexdigest()
-        if self.invites.get(digest, 0) <= time.monotonic():
-            return 410, {}
-        if not self.accounts.get(DEVICE, {}).get("enabled"):
-            return 410, {}
-        keys = {DEVICE: public_key(data["publicKey"])}
-        # The login handler serializes issuance and redemption with state_lock.
-        # A grant can never change the owner of an existing key.
-        existing = self.state["devices"].get(keys[DEVICE][1])
-        if existing and existing["account"] != DEVICE:
-            return 409, {}
-        status, response = self.enroll(DEVICE, (DEVICE,), keys, data, False)
-        if status == 200:
-            del self.invites[digest]
-        return status, response
-
-    def enroll(self, username, roles, keys, data, unified):
         device_data = None
         if DEVICE in roles:
             name = display_name(data["name"])
@@ -289,8 +252,6 @@ class Relay:
             return 401, {}
         if path.startswith("/accounts"):
             return self.manage_accounts(path, operator["account"], data)
-        if path == "/devices/invite":
-            return self.create_invite(operator["account"])
         if path == "/devices/name":
             if operator["account"] != OPERATOR:
                 return 403, {}
@@ -394,14 +355,12 @@ class Handler(BaseHTTPRequestHandler):
                     with self.server.state_lock:
                         if path == "/login":
                             status, payload = self.server.relay.login(data)
-                        elif path == "/devices/enroll":
-                            status, payload = self.server.relay.redeem_invite(data)
                         elif path == "/devices/heartbeat":
                             status, payload = self.server.relay.heartbeat(self.headers.get("Authorization", ""), data)
                         elif path in ("/alerts/publish", "/alerts/poll"):
                             status, payload = self.server.relay.alert(path, self.headers.get("Authorization", ""), data)
                         elif path in (
-                            "/devices", "/devices/name", "/devices/invite", "/connect", "/accounts", "/accounts/create",
+                            "/devices", "/devices/name", "/connect", "/accounts", "/accounts/create",
                             "/accounts/password", "/accounts/status", "/accounts/name", "/accounts/both"
                         ):
                             status, payload = self.server.relay.authenticated(

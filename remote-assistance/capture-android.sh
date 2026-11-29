@@ -66,15 +66,12 @@ def shot(name, label):
         raise RuntimeError("Captura PNG inválida")
     Path("screenshots", name + ".png").write_bytes(image)
 
-shot("01-inicio", "Recibir con invitación")
+shot("01-inicio", "Ingresá con tu cuenta")
 def assert_hidden(*labels):
     actual = {node.get("text", "") for node in tree().iter("node")}
     assert not actual.intersection(labels), actual.intersection(labels)
 
-assert_hidden("Usuario", "Contraseña", "Elegir servidor")
-tap("Ingresar con mi cuenta")
-shot("12-cuenta", "Iniciar sesión")
-tap("Volver a las opciones de ingreso")
+assert_hidden("Nombre del teléfono", "Recibir con invitación")
 tap("Configurar ADB de este teléfono")
 shot("02-configuracion-adb", "Vincular este teléfono")
 wait_for("detecta el puerto automáticamente")
@@ -106,6 +103,17 @@ adb("shell", "input", "keyevent", "4")
 tap("Proveedor del mapa")
 shot("11-proveedor-mapa", "Dirección HTTPS del estilo del mapa")
 
+adb("shell", "input", "keyevent", "4")
+adb("shell", "input", "keyevent", "4")
+tap("Menú")
+tap("Avisos entre teléfonos")
+shot("14-avisos", "Avisos entre teléfonos")
+adb("shell", "input", "keyevent", "4")
+tap("Menú")
+tap("Respaldo y restauración")
+shot("12-respaldo", "Respaldo y restauración")
+adb("shell", "input", "keyevent", "4")
+
 # The extra account preview uses sample state on this emulator only.
 if adb("shell", "getprop", "ro.kernel.qemu").strip() != b"1":
     raise RuntimeError("La vista de prueba de usuarios requiere un emulador.")
@@ -135,7 +143,7 @@ adb("shell", "chmod", "770", prefs)
 adb("shell", "chmod", "660", prefs + "/relay_login.xml")
 adb("shell", "restorecon", "-R", prefs)
 adb("shell", "am", "start", "-W", "-n", package + "/com.scrcpy.remote.ui.AssistLauncherActivity")
-shot("14-operador", "Invitar un teléfono")
+shot("15-operador", "Teléfonos")
 tap("Menú")
 tap("Agregar usuario")
 shot("05-agregar-usuario", "Agregar usuario")

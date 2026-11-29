@@ -135,7 +135,7 @@ index 8cfd99abc82a069628552cfdcbf08e16a427e534..0cead1066d2fde831afacb82c0ed6b47
  
      private fun show(content: @Composable () -> Unit) {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9830c72ec82d664d024a2e90292ffd198b..0e348cde617d6653b177934762a4c37da451c0f8 100644
+index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61aea2df73 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,22 @@
@@ -171,7 +171,7 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..0e348cde617d6653b177934762a4c37d
          android:dataExtractionRules="@xml/data_extraction_rules"
          android:enableOnBackInvokedCallback="false"
          tools:targetApi="33"
-@@ -45,35 +62,51 @@
+@@ -45,34 +62,44 @@
          android:supportsRtl="true"
          android:theme="@style/Theme.ScrcpyRemote">
  
@@ -188,27 +188,24 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..0e348cde617d6653b177934762a4c37d
                  <action android:name="android.intent.action.MAIN" />
                  <category android:name="android.intent.category.LAUNCHER" />
              </intent-filter>
--
++        </activity>
+ 
 -            <!-- Quick-connect deep link: scrcpy://connect?host=192.168.1.20&port=5555 -->
 -            <intent-filter android:autoVerify="false">
-+            <intent-filter>
-                 <action android:name="android.intent.action.VIEW" />
-                 <category android:name="android.intent.category.DEFAULT" />
-                 <category android:name="android.intent.category.BROWSABLE" />
+-                <action android:name="android.intent.action.VIEW" />
+-                <category android:name="android.intent.category.DEFAULT" />
+-                <category android:name="android.intent.category.BROWSABLE" />
 -                <data android:scheme="scrcpy" />
 -            </intent-filter>
--
++        <activity android:name=".ui.RemoteAssistActivity" android:exported="false" />
+ 
 -            <!-- Share a file straight to a device: the picked device is connected and sent it. -->
 -            <intent-filter>
 -                <action android:name="android.intent.action.SEND" />
 -                <category android:name="android.intent.category.DEFAULT" />
 -                <data android:mimeType="*/*" />
-+                <data android:scheme="jolufasoft-remote" android:host="receive" />
-             </intent-filter>
-         </activity>
- 
-+        <activity android:name=".ui.RemoteAssistActivity" android:exported="false" />
-+
+-            </intent-filter>
+-        </activity>
 +        <activity android:name=".alerts.CareBackupActivity" android:exported="false" />
 +        <activity android:name=".alerts.CareMapActivity" android:exported="false" />
 +        <activity android:name=".alerts.CareActivity" android:exported="false" />
@@ -238,11 +235,10 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..0e348cde617d6653b177934762a4c37d
 +
 +        <activity android:name=".ui.MainActivity" android:exported="false" />
 +        <activity android:name=".ui.AssistLockActivity" android:exported="false" />
-+
+ 
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
-           screen drops because the button press already went to the device. Predictive back hands
-@@ -92,6 +125,23 @@
+@@ -92,6 +119,23 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -425,10 +421,10 @@ index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda331855
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..a46df003f252b07db37f67f73478037a37c52ae3
+index 0000000000000000000000000000000000000000..a9620e16aeebdf5771d33c76e2836d4997720bf0
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,179 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -438,6 +434,7 @@ index 0000000000000000000000000000000000000000..a46df003f252b07db37f67f73478037a
 +import android.os.Bundle
 +import android.provider.Settings
 +import android.text.InputType
++import android.text.method.PasswordTransformationMethod
 +import android.view.WindowManager
 +import android.widget.Button
 +import android.widget.EditText
@@ -453,9 +450,11 @@ index 0000000000000000000000000000000000000000..a46df003f252b07db37f67f73478037a
 +import com.scrcpy.remote.R
 +import com.scrcpy.remote.assist.RelayLogin
 +import com.scrcpy.remote.ui.LockProtectedActivity
++import com.scrcpy.remote.ui.styleAssistAction
 +import java.util.Locale
 +
 +class AlertSettingsActivity : LockProtectedActivity() {
++    private lateinit var hidePairingKey: () -> Unit
 +    private val settings by lazy { RemoteAlerts.prefs(this) }
 +    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
 +        runCatching { AlertDeliveryService.update(this) }
@@ -464,13 +463,18 @@ index 0000000000000000000000000000000000000000..a46df003f252b07db37f67f73478037a
 +
 +    private val requestRole = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 +
++    override fun onPause() {
++        if (::hidePairingKey.isInitialized) hidePairingKey()
++        super.onPause()
++    }
++
 +    override fun onCreate(savedInstanceState: Bundle?) {
 +        super.onCreate(savedInstanceState)
-+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 +        val pad = (20 * resources.displayMetrics.density).toInt()
 +        val form = LinearLayout(this).apply {
 +            orientation = LinearLayout.VERTICAL
 +            setPadding(pad, pad, pad, pad)
++            setBackgroundColor(getColor(R.color.assist_background))
 +        }
 +        val scroll = ScrollView(this).apply { addView(form) }
 +        ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
@@ -483,10 +487,12 @@ index 0000000000000000000000000000000000000000..a46df003f252b07db37f67f73478037a
 +            setText(text)
 +            setPadding(0, pad / 2, 0, pad / 4)
 +        })
-+        fun button(text: Int, action: () -> Unit) = form.addView(Button(this).apply {
++        fun button(text: Int, primary: Boolean = false, action: () -> Unit): Button = Button(this).apply {
 +            setText(text)
++            styleAssistAction(primary)
 +            setOnClickListener { action() }
-+        })
++            form.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = pad / 3 })
++        }
 +        fun toggle(text: Int, key: String) = Switch(this).apply {
 +            setText(text)
 +            isChecked = settings.getBoolean(key, false)
@@ -507,7 +513,24 @@ index 0000000000000000000000000000000000000000..a46df003f252b07db37f67f73478037a
 +        }
 +        label(R.string.alerts_title)
 +        label(R.string.alerts_description)
-+        val key = field(R.string.alerts_pairing_key, RemoteAlerts.KEY)
++        val key = field(R.string.alerts_pairing_key, RemoteAlerts.KEY).apply {
++            transformationMethod = PasswordTransformationMethod.getInstance()
++            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
++        }
++        val toggleKey = button(R.string.alerts_show_key) {}
++        toggleKey.setOnClickListener {
++            if (key.transformationMethod == null) hidePairingKey()
++            else {
++                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
++                key.transformationMethod = null
++                toggleKey.setText(R.string.alerts_hide_key)
++            }
++        }
++        hidePairingKey = {
++            key.transformationMethod = PasswordTransformationMethod.getInstance()
++            toggleKey.setText(R.string.alerts_show_key)
++            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
++        }
 +        button(R.string.alerts_new_key) { key.setText(RemoteAlerts.newKey()) }
 +        val host = field(R.string.alerts_host, RemoteAlerts.SERVER).apply {
 +            if (text.isEmpty()) setText(RemoteAlerts.server(this@AlertSettingsActivity))
@@ -533,7 +556,7 @@ index 0000000000000000000000000000000000000000..a46df003f252b07db37f67f73478037a
 +        button(R.string.alerts_allow_contacts) {
 +            requestPermissions.launch(arrayOf(Manifest.permission.READ_CONTACTS))
 +        }
-+        button(R.string.assist_save_account) {
++        button(R.string.assist_save_account, primary = true) {
 +            val secret = key.text.toString().trim().lowercase(Locale.ROOT)
 +            val server = RelayLogin.resolveServer(host.text.toString())
 +            if ((receive.isChecked || sms.isChecked || calls.isChecked || secret.isNotEmpty()) && !RemoteAlerts.validKey(secret)) {
@@ -576,6 +599,7 @@ index 0000000000000000000000000000000000000000..a46df003f252b07db37f67f73478037a
 +            }
 +            if (needed.isNotEmpty()) requestPermissions.launch(needed.toTypedArray())
 +            else runCatching { AlertDeliveryService.update(this) }
++            hidePairingKey()
 +            Toast.makeText(this, R.string.alerts_saved, Toast.LENGTH_SHORT).show()
 +        }
 +    }
@@ -647,18 +671,15 @@ index 0000000000000000000000000000000000000000..7cd74f391a707d17c403dd178e52a0ed
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..f800c3b9751cc42ad98f5702aa2de8beceac0736
+index 0000000000000000000000000000000000000000..1e15361722a443683d1327895d56404b968ea11f
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,311 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
 +import android.content.Intent
-+import android.content.res.ColorStateList
 +import android.graphics.Typeface
-+import android.graphics.drawable.GradientDrawable
-+import android.graphics.drawable.RippleDrawable
 +import android.content.pm.PackageManager
 +import android.os.Build
 +import android.os.Bundle
@@ -678,6 +699,7 @@ index 0000000000000000000000000000000000000000..f800c3b9751cc42ad98f5702aa2de8be
 +import androidx.core.view.updatePadding
 +import com.scrcpy.remote.R
 +import com.scrcpy.remote.scrcpy.AppPackage
++import com.scrcpy.remote.ui.styleAssistAction
 +import com.scrcpy.remote.ui.LockProtectedActivity
 +import org.json.JSONObject
 +import java.text.DateFormat
@@ -732,18 +754,8 @@ index 0000000000000000000000000000000000000000..f800c3b9751cc42ad98f5702aa2de8be
 +            form.addView(this)
 +        }
 +        fun addAction(resource: Int) = Button(this).apply {
-+            stateListAnimator = null
-+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-+            isAllCaps = false
 +            setText(resource)
-+            setTextColor(getColor(R.color.assist_accent))
-+            minHeight = (48 * resources.displayMetrics.density).toInt()
-+            val shape = GradientDrawable().apply {
-+                setColor(getColor(R.color.assist_surface))
-+                setStroke(1, getColor(R.color.assist_border))
-+                cornerRadius = (pad * .6f)
-+            }
-+            background = RippleDrawable(ColorStateList.valueOf(getColor(R.color.assist_selected)), shape, null)
++            styleAssistAction()
 +            val row = LinearLayout.LayoutParams(-1, -2).apply { topMargin = pad / 3 }
 +            form.addView(this, row)
 +        }
@@ -1119,10 +1131,10 @@ index 0000000000000000000000000000000000000000..2f1f1cb80d864b8fe7e5463bdd0648cc
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackupActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackupActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..79c2d8eb340c29ec0511d69b30d381b744891ad6
+index 0000000000000000000000000000000000000000..fca14c2b7127d6bc3d989287420eea892e0b1654
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackupActivity.kt
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,157 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.app.AlertDialog
@@ -1142,6 +1154,7 @@ index 0000000000000000000000000000000000000000..79c2d8eb340c29ec0511d69b30d381b7
 +import com.scrcpy.remote.assist.AppLock
 +import com.scrcpy.remote.ui.AssistLauncherActivity
 +import com.scrcpy.remote.ui.LockProtectedActivity
++import com.scrcpy.remote.ui.styleAssistAction
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.launch
 +import kotlinx.coroutines.withContext
@@ -1187,21 +1200,23 @@ index 0000000000000000000000000000000000000000..79c2d8eb340c29ec0511d69b30d381b7
 +
 +    override fun onCreate(savedInstanceState: Bundle?) {
 +        super.onCreate(savedInstanceState)
-+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 +        val pad = (24 * resources.displayMetrics.density).toInt()
 +        val form = LinearLayout(this).apply {
 +            orientation = LinearLayout.VERTICAL
 +            gravity = Gravity.CENTER_VERTICAL
++            setBackgroundColor(getColor(R.color.assist_background))
 +            setPadding(pad, pad, pad, pad)
 +        }
 +        form.addView(TextView(this).apply { setText(R.string.backup_title); textSize = 24f })
 +        form.addView(TextView(this).apply { setText(R.string.backup_description) })
 +        form.addView(Button(this).apply {
 +            setText(R.string.backup_export)
++            styleAssistAction(primary = true)
 +            setOnClickListener { if (!busy) save.launch("JolufaSoft-Remote-respaldo.jremote") }
 +        })
 +        form.addView(Button(this).apply {
 +            setText(R.string.backup_import)
++            styleAssistAction()
 +            setOnClickListener { if (!busy) open.launch(arrayOf("application/octet-stream", "*/*")) }
 +        })
 +        status = TextView(this).also(form::addView)
@@ -1234,6 +1249,7 @@ index 0000000000000000000000000000000000000000..79c2d8eb340c29ec0511d69b30d381b7
 +                }
 +            }
 +        }
++        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 +        dialog.show()
 +    }
 +
@@ -3913,12 +3929,55 @@ index bedc9cd0fd9cbfcc41a8380766d1bb335c78d11b..fe0b2b7d4701322fcb7b8d95c26a4ae3
      fun openAppPage(app: DeviceApp, page: DeviceAppPages.Page): Boolean =
          openAppPage(app, page) { active, command -> active.runAppCommand(command) }
  
+diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistActionStyle.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistActionStyle.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a84fd3b79abe365cf2acd3513a92f71481e8d710
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/ui/AssistActionStyle.kt
+@@ -0,0 +1,37 @@
++package com.scrcpy.remote.ui
++
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.widget.Button
++import com.scrcpy.remote.R
++
++internal fun Button.styleAssistAction(primary: Boolean = false, inline: Boolean = false) {
++    val density = resources.displayMetrics.density
++    val accent = context.getColor(R.color.assist_accent)
++    val border = context.getColor(R.color.assist_border)
++    isAllCaps = false
++    stateListAnimator = null
++    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++    textSize = 15f
++    minHeight = (48 * density).toInt()
++    val horizontal = (16 * density).toInt()
++    val vertical = (8 * density).toInt()
++    setPadding(horizontal, vertical, horizontal, vertical)
++    setTextColor(context.getColor(if (primary) R.color.assist_on_accent else R.color.assist_accent))
++    val surface = GradientDrawable().apply {
++        setColor(when {
++            primary -> accent
++            inline -> android.graphics.Color.TRANSPARENT
++            else -> context.getColor(R.color.assist_surface)
++        })
++        cornerRadius = 16 * density
++        if (!primary && !inline) setStroke(density.toInt().coerceAtLeast(1), border)
++    }
++    val mask = GradientDrawable().apply {
++        setColor(android.graphics.Color.WHITE)
++        cornerRadius = 16 * density
++    }
++    background = RippleDrawable(ColorStateList.valueOf(border), surface, mask)
++}
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..782ab614558bcd43e1a885dc0d4d983ee655cc78
+index 0000000000000000000000000000000000000000..018c9778ba5a1ad2441c88cb9eb216023a146dc3
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,107 @@
 +package com.scrcpy.remote.ui
 +
 +import android.content.Intent
@@ -3955,7 +4014,7 @@ index 0000000000000000000000000000000000000000..782ab614558bcd43e1a885dc0d4d983e
 +        val login = getSharedPreferences("relay_login", MODE_PRIVATE)
 +        val home = AssistHome.saved(login)
 +        val lock = AppLock(this).mode
-+        if (intent.action == Intent.ACTION_VIEW || home == AssistHome.FULL || lock == AppLock.Mode.OFF) {
++        if (home == AssistHome.FULL || lock == AppLock.Mode.OFF) {
 +            forwardToAdmin = true
 +            return
 +        }
@@ -4022,9 +4081,7 @@ index 0000000000000000000000000000000000000000..782ab614558bcd43e1a885dc0d4d983e
 +        if (!dispatch) return
 +        dispatch = false
 +        com.scrcpy.remote.alerts.CareService.resumeIfConfigured(this)
-+        if (forwardToAdmin) startActivity(Intent(this, RemoteAssistActivity::class.java).apply {
-+            if (intent.action == Intent.ACTION_VIEW) data = intent.data?.takeIf { it.toString().length <= 400 }
-+        })
++        if (forwardToAdmin) startActivity(Intent(this, RemoteAssistActivity::class.java))
 +        if (forwardToAdmin || closeAfterLaunch) finish()
 +    }
 +}
@@ -4953,10 +5010,10 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1c9d7451b
+index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa2c744c4c
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1485 @@
+@@ -0,0 +1,1382 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -4971,7 +5028,6 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +import android.graphics.drawable.GradientDrawable
 +import android.graphics.drawable.LayerDrawable
 +import android.graphics.drawable.RippleDrawable
-+import android.net.Uri
 +import android.os.PersistableBundle
 +import android.os.Build
 +import android.os.Bundle
@@ -5036,22 +5092,17 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +    private lateinit var operator: RadioButton
 +    private lateinit var assisted: RadioButton
 +    private lateinit var action: Button
-+    private lateinit var inviteEntry: Button
-+    private lateinit var accountEntry: Button
-+    private lateinit var invitePhone: Button
-+    private var showAccountForm = false
-+    private var pendingInvite: Uri? = null
 +    private lateinit var menu: Button
 +    private lateinit var avatar: ImageButton
 +    private lateinit var servers: Button
 +    private lateinit var status: TextView
++    private lateinit var signInHeading: TextView
++    private lateinit var phoneNameOption: Button
 +    private lateinit var feedback: TextView
-+    private lateinit var deviceNameRow: LinearLayout
 +    private lateinit var passwordReveal: Button
 +    private var selectedServer = ""
 +    private lateinit var userInput: EditText
 +    private lateinit var passwordInput: EditText
-+    private lateinit var deviceName: EditText
 +
 +    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
 +        if (allowed) activate() else message(R.string.assist_notifications_required)
@@ -5069,8 +5120,6 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +            ?: if (preferences.enabled || login.getBoolean("receiveRole", false)) AssistRole.DEVICE
 +            else AssistRole.OPERATOR
 +        migrateSession()
-+        showAccountForm = savedInstanceState?.getBoolean("accountForm") ?: false
-+        pendingInvite = intent.data?.takeUnless { savedInstanceState?.getBoolean("openedInvite") == true }
 +        val layout = LinearLayout(this).apply {
 +            orientation = LinearLayout.VERTICAL
 +            setPadding(dp(20), dp(24), dp(20), dp(24))
@@ -5082,8 +5131,6 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        }
 +        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 +        brand.addView(label(R.string.app_name, 22f, bold = true).apply {
-+            text = getString(R.string.app_name)
-+            textSize = 22f
 +            ViewCompat.setAccessibilityHeading(this, true)
 +        })
 +        brand.addView(label(R.string.app_name, 13f, tone = R.color.assist_muted).apply {
@@ -5121,21 +5168,18 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        assisted = modes.mode(R.string.assist_device, AssistRole.DEVICE)
 +
 +        val panel = layout.card()
++        signInHeading = label(R.string.assist_sign_in, 22f, bold = true).apply {
++            ViewCompat.setAccessibilityHeading(this, true)
++            setPadding(0, 0, 0, dp(8))
++        }.also(panel::addView)
 +        status = label(R.string.assist_login_hint, 14f, tone = R.color.assist_muted).also(panel::addView)
-+        inviteEntry = panel.button(R.string.assist_accept_invite, primary = true, callback = ::pasteInvite)
-+        accountEntry = panel.button(R.string.assist_enter_account) {
-+            showAccountForm = !showAccountForm
-+            feedback.visibility = View.GONE
-+            render()
-+        }
-+        invitePhone = panel.button(R.string.assist_invite_phone, callback = ::invitePhone)
-+        servers = panel.button(R.string.assist_choose_server) { chooseServer(servers) }
++
 +        form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also(panel::addView)
 +        userInput = form.usernameField()
 +        passwordInput = form.field(R.string.assist_password, PASSWORD_INPUT)
-+        passwordReveal = form.button(R.string.assist_show_password) { setPasswordVisible(!passwordVisible()) }
-+        deviceName = form.field(R.string.assist_device_name, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
-+        deviceNameRow = deviceName.parent as LinearLayout
++        passwordReveal = form.button(R.string.assist_show_password, inline = true) { setPasswordVisible(!passwordVisible()) }
++        servers = panel.button(R.string.assist_choose_server, inline = true) { chooseServer(servers) }
++        phoneNameOption = panel.button(R.string.assist_edit_name_optional, inline = true, callback = ::editLocalPhoneName)
 +        feedback = label(R.string.assist_invalid, 14f, tone = R.color.assist_error).apply {
 +            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
 +            visibility = View.GONE
@@ -5149,8 +5193,7 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        })
 +        tools.button(R.string.assist_local_devices) { startActivity(Intent(this, MainActivity::class.java)) }
 +        tools.button(R.string.assist_local_adb_setup, callback = ::showLocalAdbStatus)
-+
-+        listOf(userInput, passwordInput, deviceName).forEach { field ->
++        listOf(userInput, passwordInput).forEach { field ->
 +            field.doAfterTextChanged { field.error = null; feedback.visibility = View.GONE }
 +        }
 +        val page = ScrollView(this).apply {
@@ -5171,18 +5214,10 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +    override fun onResume() {
 +        super.onResume()
 +        render()
-+        if (AppLock(this).mode == AppLock.Mode.OFF || AppLock.unlocked) {
-+            pendingInvite?.let { uri ->
-+                pendingInvite = null
-+                showInviteConfirmation(uri)
-+            }
-+        }
 +    }
 +
 +    override fun onSaveInstanceState(outState: Bundle) {
 +        outState.putString("role", role.name)
-+        outState.putBoolean("accountForm", showAccountForm)
-+        outState.putBoolean("openedInvite", pendingInvite == null)
 +        super.onSaveInstanceState(outState)
 +    }
 +
@@ -5225,7 +5260,6 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        userInput.setText(login.getString("username.${role.name}", "").orEmpty())
 +        passwordInput.setText("")
 +        setPasswordVisible(false)
-+        deviceName.setText(login.getString("deviceName", Build.MODEL))
 +        render()
 +    }
 +
@@ -5277,28 +5311,22 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        updateAvatar()
 +        updateMode(operator, !receive)
 +        updateMode(assisted, receive)
-+        listOf(servers, avatar, userInput, passwordInput, passwordReveal, deviceName)
++        listOf(servers, avatar, userInput, passwordInput, passwordReveal)
 +            .forEach { it.isEnabled = !busy }
 +        modes.visibility = if (registered) View.VISIBLE else View.GONE
 +        operator.isEnabled = !busy && enrolled(AssistRole.OPERATOR)
 +        assisted.isEnabled = !busy && enrolled(AssistRole.DEVICE)
-+        deviceNameRow.visibility = if (registered) View.GONE else View.VISIBLE
-+        val signingIn = !registered && showAccountForm
-+        form.visibility = if (signingIn) View.VISIBLE else View.GONE
-+        servers.visibility = form.visibility
-+        action.visibility = if (registered || signingIn) View.VISIBLE else View.GONE
-+        inviteEntry.visibility = if (!registered && !signingIn) View.VISIBLE else View.GONE
-+        accountEntry.visibility = if (!registered) View.VISIBLE else View.GONE
-+        accountEntry.setText(if (signingIn) R.string.assist_back_to_start else R.string.assist_enter_account)
-+        invitePhone.visibility = if (canAdminister()) View.VISIBLE else View.GONE
-+        listOf(inviteEntry, accountEntry, invitePhone).forEach { it.isEnabled = !busy }
++        signInHeading.visibility = if (registered) View.GONE else View.VISIBLE
++        servers.visibility = signInHeading.visibility
++        phoneNameOption.visibility = signInHeading.visibility
++        phoneNameOption.isEnabled = !busy
++        form.visibility = if (registered) View.GONE else View.VISIBLE
 +        status.setText(when {
 +            busy -> R.string.assist_connecting
 +            receive && preferences.enabled -> AvailabilityService.status.value
 +            receive && registered -> R.string.assist_disabled
 +            !receive && registered -> R.string.assist_operator_ready
-+            signingIn -> R.string.assist_login_hint
-+            else -> R.string.assist_entry_hint
++            else -> R.string.assist_login_hint
 +        })
 +        action.setText(when {
 +            receive && preferences.enabled -> R.string.assist_disable
@@ -5323,7 +5351,8 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        val host = selectedServer
 +        val username = normalizeUsername(userInput.text.toString())
 +        val password = passwordInput.text.toString()
-+        val name = deviceName.text.toString().trim().ifBlank { Build.MODEL }
++        val storedName = login.getString("deviceName", Build.MODEL).orEmpty().trim()
++        val name = storedName.filterNot(Char::isISOControl).take(60).ifBlank { "Android" }
 +        feedback.visibility = View.GONE
 +        if (!RelayLogin.validServer(host)) {
 +            message(R.string.assist_bad_server)
@@ -5332,7 +5361,6 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        val invalid = listOfNotNull(
 +            (userInput to R.string.assist_bad_username).takeUnless { USERNAME.matches(username) },
 +            (passwordInput to R.string.assist_bad_password).takeUnless { password.length in 1..256 },
-+            (deviceName to R.string.assist_bad_device_name).takeIf { name.codePointCount(0, name.length) !in 1..60 || name.any { it.code < 32 } },
 +        )
 +        if (invalid.isNotEmpty()) {
 +            invalid.forEach { (field, error) -> field.error = getString(error) }
@@ -5397,13 +5425,36 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +
 +    private fun customServers() = login.getStringSet("customServers", emptySet()).orEmpty()
 +
++    private fun editLocalPhoneName() {
++        val fields = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(20), dp(8), dp(20), dp(8))
++        }
++        val name = fields.field(R.string.assist_device_name, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
++        name.setText(login.getString("deviceName", Build.MODEL))
++        val dialog = AlertDialog.Builder(this).setTitle(R.string.assist_edit_name_optional).setView(fields)
++            .setPositiveButton(R.string.save, null).setNegativeButton(android.R.string.cancel, null).create()
++        dialog.setOnShowListener {
++            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
++                val entered = name.text.toString().trim()
++                if (entered.codePointCount(0, entered.length) > 60 || entered.any { it.code < 32 }) {
++                    name.error = getString(R.string.assist_bad_device_name)
++                } else {
++                    login.edit().putString("deviceName", entered.ifBlank { Build.MODEL }).apply()
++                    dialog.dismiss()
++                }
++            }
++        }
++        dialog.show()
++    }
++
 +    private fun rememberServer(edit: SharedPreferences.Editor, host: String) {
 +        if (RelayLogin.validServer(host)) edit.putStringSet("customServers", customServers() + host)
 +    }
 +
 +    private fun updateSelectedServer(host: String) {
 +        selectedServer = host
-+        servers.text = if (host.isEmpty()) getString(R.string.assist_choose_server)
++        servers.text = if (host.isEmpty()) getString(R.string.assist_configure_first_server)
 +            else getString(R.string.assist_server_selected, host)
 +    }
 +
@@ -5412,9 +5463,8 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        if (choices.isEmpty()) { editServer(null); return }
 +        PopupMenu(this, anchor).apply {
 +            choices.forEachIndexed { index, title -> menu.add(0, index, index, title) }
-+            menu.add(0, choices.size, choices.size, R.string.assist_add_server)
 +            setOnMenuItemClickListener { item ->
-+                if (item.itemId == choices.size) editServer(null) else selectServer(choices[item.itemId])
++                selectServer(choices[item.itemId])
 +                true
 +            }
 +            show()
@@ -5750,95 +5800,6 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        val host = server()
 +        val auth = token()
 +        return withContext(Dispatchers.IO) { RelayLogin.request(host, path, data, auth) }
-+    }
-+
-+    private fun invitePhone() = runNetwork {
-+        val result = try {
-+            accountRequest("devices/invite", JSONObject())
-+        } catch (error: LoginException) {
-+            if (error.status != 404) throw error
-+            message(R.string.assist_invite_unsupported)
-+            return@runNetwork
-+        }
-+        val link = Uri.Builder().scheme("jolufasoft-remote").authority("receive")
-+            .appendQueryParameter("relay", server()).appendQueryParameter("invite", result.getString("invite"))
-+            .build().toString()
-+        AlertDialog.Builder(this).setTitle(R.string.assist_invite_phone)
-+            .setMessage(R.string.assist_invite_share_hint)
-+            .setNegativeButton(R.string.close, null)
-+            .setNeutralButton(R.string.assist_invite_copy) { _, _ ->
-+                val clip = ClipData.newPlainText(getString(R.string.assist_accept_invite), link)
-+                clip.description.extras = PersistableBundle().apply {
-+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
-+                }
-+                getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-+            }
-+            .setPositiveButton(R.string.assist_invite_share) { _, _ ->
-+                val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
-+                startActivity(Intent.createChooser(share, getString(R.string.assist_invite_share)))
-+            }.show()
-+    }
-+
-+    private fun pasteInvite() {
-+        val clipboard = getSystemService(ClipboardManager::class.java)
-+        val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
-+        if (text == null || text.length > 400) {
-+            message(R.string.assist_invite_empty)
-+            return
-+        }
-+        showInviteConfirmation(Uri.parse(text.toString().trim()))
-+    }
-+
-+    private fun showInviteConfirmation(uri: Uri) {
-+        val host = if (uri.isHierarchical && uri.scheme == "jolufasoft-remote" &&
-+            uri.authority == "receive" && uri.encodedPath.isNullOrEmpty() && uri.fragment == null
-+        ) RelayLogin.resolveServer(uri.getQueryParameters("relay").singleOrNull().orEmpty()) else ""
-+        val code = if (RelayLogin.validServer(host)) uri.getQueryParameters("invite").singleOrNull() else null
-+        if (code == null || !Regex("[A-Za-z0-9_-]{43}").matches(code)) {
-+            message(R.string.assist_invite_empty)
-+            return
-+        }
-+        if (enrolled(AssistRole.DEVICE)) {
-+            message(R.string.assist_invite_already_linked)
-+            return
-+        }
-+        AlertDialog.Builder(this).setTitle(R.string.assist_accept_invite)
-+            .setMessage(getString(R.string.assist_invite_confirm, host))
-+            .setNegativeButton(android.R.string.cancel, null)
-+            .setPositiveButton(R.string.assist_invite_confirm_action) { _, _ -> redeemInvite(host, code) }
-+            .show()
-+    }
-+
-+    private fun redeemInvite(host: String, code: String) = runNetwork {
-+        val name = Build.MODEL.filter { it.code >= 32 }.trim().take(60).ifBlank { "Android" }
-+        val response = try {
-+            withContext(Dispatchers.IO) {
-+                RelayLogin.request(host, "devices/enroll", JSONObject().put("invite", code)
-+                    .put("name", name).put("websocket", RelayLogin.usesWebSocket(host))
-+                    .put("publicKey", AssistSsh.publicKey(applicationContext, AssistRole.DEVICE)))
-+            }
-+        } catch (error: LoginException) {
-+            when (error.status) {
-+                410 -> message(R.string.assist_invite_expired)
-+                404 -> message(R.string.assist_invite_unsupported)
-+                else -> throw error
-+            }
-+            return@runNetwork
-+        }
-+        val username = account(AssistRole.DEVICE)
-+        preferences.save(AssistRole.DEVICE, RelayLogin.profile(response, host, username))
-+        val edit = login.edit().putString("lastServer", host).putString("deviceName", name)
-+            .putString("server.DEVICE", host).putString("username.DEVICE", username)
-+            .putBoolean("receiveRole", true)
-+        rememberServer(edit, host)
-+        edit.apply()
-+        role = AssistRole.DEVICE
-+        loadRole()
-+        AlertDialog.Builder(this).setTitle(R.string.assist_invite_enrolled)
-+            .setMessage(R.string.assist_invite_next)
-+            .setNegativeButton(R.string.close, null)
-+            .setPositiveButton(R.string.assist_local_adb_setup) { _, _ -> showLocalAdbStatus() }
-+            .show()
 +    }
 +
 +    private fun loadAccounts() = runNetwork { showAccounts(accountRequest("accounts", JSONObject())) }
@@ -6345,27 +6306,20 @@ index 0000000000000000000000000000000000000000..0172ef2c1f8d35166290c6ada9559bd1
 +        )
 +    }
 +
-+    private fun LinearLayout.button(@StringRes text: Int, primary: Boolean = false, callback: () -> Unit): Button =
-+        Button(this@RemoteAssistActivity).apply {
-+            setText(text)
-+            isAllCaps = false
-+            setTextColor(getColor(if (primary) R.color.assist_on_accent else R.color.assist_accent))
-+            textSize = 15f
-+            stateListAnimator = null
-+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-+            minHeight = dp(48)
-+            setPadding(dp(12), dp(8), dp(12), dp(8))
-+            gravity = Gravity.CENTER
-+            background = RippleDrawable(
-+                ColorStateList.valueOf(getColor(R.color.assist_border)),
-+                shape(
-+                    if (primary) R.color.assist_accent else R.color.assist_surface, radius = 16,
-+                    border = R.color.assist_border.takeUnless { primary },
-+                ), null,
-+            )
-+            setOnClickListener { callback() }
-+            this@button.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-+        }
++    private fun LinearLayout.button(
++        @StringRes text: Int,
++        primary: Boolean = false,
++        inline: Boolean = false,
++        callback: () -> Unit,
++    ): Button = Button(this@RemoteAssistActivity).apply {
++        setText(text)
++        styleAssistAction(primary, inline)
++        setOnClickListener { callback() }
++        this@button.addView(this, LinearLayout.LayoutParams(if (inline) -2 else -1, -2).apply {
++            if (inline) gravity = Gravity.END
++            topMargin = dp(if (inline) 2 else 8)
++        })
++    }
 +
 +    private fun LinearLayout.field(@StringRes title: Int, type: Int): EditText {
 +        val row = LinearLayout(this@RemoteAssistActivity).apply { orientation = LinearLayout.VERTICAL }
@@ -6538,10 +6492,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f976156ccb892dddaa2c14bfff061b8fc1d1b9c
+index 0000000000000000000000000000000000000000..59e7e2056e573d76318d40a33ab9f4aca8033220
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,273 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -6570,7 +6524,7 @@ index 0000000000000000000000000000000000000000..3f976156ccb892dddaa2c14bfff061b8
 +    <string name="assist_sign_out">Cerrar sesión</string>
 +    <string name="assist_password">Contraseña</string>
 +    <string name="assist_device_name">Nombre del teléfono</string>
-+    <string name="assist_login_hint">Ingresa tu usuario y contraseña. La conexión queda guardada en este teléfono.</string>
++    <string name="assist_login_hint">Ingresá con tu cuenta. Sus permisos definen si podés dar o recibir asistencia.</string>
 +    <string name="assist_operator_ready">Sesión iniciada. Elige un teléfono para dar asistencia.</string>
 +    <string name="assist_devices">Teléfonos</string>
 +    <string name="assist_no_devices">Todavía no hay teléfonos registrados.</string>
@@ -6810,22 +6764,10 @@ index 0000000000000000000000000000000000000000..3f976156ccb892dddaa2c14bfff061b8
 +    <string name="pair_manual_add">Agregar manualmente</string>
 +    <string name="pair_auto_saved">Dispositivo vinculado y guardado. Cerrá este cuadro para abrirlo.</string>
 +    <string name="pair_auto_port_missing">El código se aceptó, pero no se pudo confirmar el puerto de conexión. Verificá la depuración inalámbrica y la red del otro Android.</string>
-+    <string name="assist_accept_invite">Recibir con invitación</string>
-+    <string name="assist_enter_account">Ingresar con mi cuenta</string>
-+    <string name="assist_back_to_start">Volver a las opciones de ingreso</string>
-+    <string name="assist_invite_phone">Invitar un teléfono</string>
-+    <string name="assist_entry_hint">Vinculá este teléfono para recibir asistencia o ingresá con tu cuenta.</string>
-+    <string name="assist_invite_unsupported">Este servidor todavía no admite invitaciones. Actualizá el servicio de acceso.</string>
-+    <string name="assist_invite_share_hint">Compartí este enlace con el teléfono que querés vincular. Caduca a los 5 minutos y admite un solo uso.</string>
-+    <string name="assist_invite_copy">Copiar enlace</string>
-+    <string name="assist_invite_share">Compartir enlace</string>
-+    <string name="assist_invite_empty">Copiá el enlace completo de invitación y volvé a intentar.</string>
-+    <string name="assist_invite_already_linked">Este teléfono ya está vinculado para recibir asistencia.</string>
-+    <string name="assist_invite_confirm">¿Querés vincular este teléfono a %1$s para recibir asistencia? Podés detener la asistencia desde la aplicación.</string>
-+    <string name="assist_invite_confirm_action">Vincular teléfono</string>
-+    <string name="assist_invite_expired">La invitación caducó o ya se usó. Pedí un enlace nuevo.</string>
-+    <string name="assist_invite_enrolled">Teléfono vinculado</string>
-+    <string name="assist_invite_next">Configurá la depuración inalámbrica de Android para poder activar la asistencia.</string>
++    <string name="assist_configure_first_server">Configurar servidor</string>
++    <string name="alerts_show_key">Mostrar clave de vinculación</string>
++    <string name="alerts_hide_key">Ocultar clave de vinculación</string>
++    <string name="assist_edit_name_optional">Editar nombre del teléfono</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699c463bef82d44bd5fa28efeae3e8ca0a68..2d77dc895949f5a51f03795f8d49345f315c777a 100644
