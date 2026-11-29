@@ -1,20 +1,12 @@
-name: JolufaSoft Remote Android
+name: JolufaSoft Remote 0.9.6 beta capturas y firma
 on:
-  workflow_dispatch:
-    inputs:
-      release:
-        description: Firmar con la clave permanente de JolufaSoft Remote
-        type: boolean
-        default: false
   push:
-    branches: [feature/remote-assistance-prototype]
-    paths:
-      - '.github/workflows/remote-client.yml'
-      - 'remote-assistance/**'
+    branches: [build/jolufasoft-remote-0.9.6-beta-capturas]
+    paths: ['.github/workflows/remote-client.yml']
 permissions:
   contents: read
 jobs:
-  build:
+  captures:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -28,23 +20,94 @@ jobs:
           packages: platform-tools
       - name: Instalar Android SDK 36
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
-      - name: Validar scripts
+      - name: Compilar APK de prueba para el emulador
+        run: bash remote-assistance/build-android.sh local
+      - name: Habilitar KVM
         run: |
-          for script in remote-assistance/*.sh; do
-            bash -n "$script"
-          done
-      - name: Probar y preparar paquete sin firma
-        if: ${{ !inputs.release }}
-        run: bash remote-assistance/build-android.sh unsigned
-      - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.release }}
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Capturar la aplicación en Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          name: jremote-unsigned
-          path: remote-assistance/dist/unsigned/
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disable-animations: true
+          script: |
+            mkdir -p screenshots
+            adb install remote-assistance/dist/local/JolufaSoft-Remote-0.9.6-beta-local.apk
+            adb shell wm size 1080x2400
+            adb shell wm density 440
+            adb shell cmd uimode night yes
+            adb shell am start -W -n com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity
+            cat >/tmp/jremote-capture.py <<'PY'
+            import re
+            import subprocess
+            import time
+            import xml.etree.ElementTree as ET
+            from pathlib import Path
+
+            def adb(*args):
+                return subprocess.check_output(["adb", *args], timeout=35)
+
+            def tree():
+                adb("shell", "uiautomator", "dump", "/sdcard/window.xml")
+                return ET.fromstring(adb("exec-out", "cat", "/sdcard/window.xml"))
+
+            def wait_for(label):
+                for _ in range(8):
+                    for node in tree().iter("node"):
+                        if label.casefold() in (node.get("text", "") + node.get("content-desc", "")).casefold():
+                            return node
+                    time.sleep(1)
+                raise RuntimeError("No se encontró la etiqueta " + label)
+
+            def tap(label):
+                node = wait_for(label)
+                x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+                adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+            def shot(name, label):
+                wait_for(label)
+                time.sleep(.35)
+                image = adb("exec-out", "screencap", "-p")
+                if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise RuntimeError("Captura PNG inválida")
+                Path("screenshots", name + ".png").write_bytes(image)
+
+            shot("01-inicio", "0.9.6-beta")
+            tap("Configurar ADB de este teléfono")
+            shot("02-configuracion-adb", "Vincular este teléfono")
+            adb("shell", "input", "keyevent", "4")
+            tap("Menú")
+            shot("03-menu", "Herramientas del dispositivo")
+            tap("Herramientas del dispositivo")
+            shot("04-herramientas", "Verificar conectividad")
+            PY
+            python3 /tmp/jremote-capture.py
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: jremote-capturas-android-0.9.6-beta
+          path: screenshots/*.png
           if-no-files-found: error
-          retention-days: 7
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Instalar Android SDK 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - name: Compilar APK con firma permanente
-        if: ${{ inputs.release }}
         env:
           JREMOTE_KEYSTORE_BASE64: ${{ secrets.JREMOTE_KEYSTORE_BASE64 }}
           SCRCPY_KEYSTORE_PASSWORD: ${{ secrets.JREMOTE_KEYSTORE_PASSWORD }}
@@ -63,7 +126,6 @@ jobs:
           unset JREMOTE_KEYSTORE_BASE64
           bash remote-assistance/build-android.sh release
       - uses: actions/upload-artifact@v4
-        if: ${{ inputs.release }}
         with:
           name: jremote-release
           path: |
