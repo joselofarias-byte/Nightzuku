@@ -37,13 +37,13 @@ command -v curl >/dev/null
 probe() {
     local result
     systemctl is-active --quiet jremote-login.service
-    result=$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' \
+    result=$(curl -sS --retry 4 --retry-connrefused --retry-delay 1 --max-time 4 -o /dev/null -w '%{http_code}' \
         -H 'Content-Type: application/json' --data '{}' 'http://127.0.0.1:17666/jremote/pair/new')
     [[ "$result" == 403 ]]
     printf 'API local lista y acceso anónimo al emparejamiento rechazado.\n'
     if systemctl cat jremote-wss.service >/dev/null 2>&1; then
         systemctl is-active --quiet jremote-wss.service
-        result=$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' 'http://127.0.0.1:17667/jremote/tunnel')
+        result=$(curl -sS --retry 4 --retry-connrefused --retry-delay 1 --max-time 4 -o /dev/null -w '%{http_code}' 'http://127.0.0.1:17667/jremote/tunnel')
         [[ "$result" == 426 || "$result" == 400 || "$result" == 401 ]]
         printf 'Transporte WebSocket activo.\n'
     fi
