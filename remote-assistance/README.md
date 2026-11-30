@@ -1,6 +1,10 @@
-# JolufaSoft Remote 0.9.10-beta
+# JolufaSoft Remote 0.9.11-beta
 
-Instala el APK en ambos teléfonos y selecciona el mismo servidor en los dos. Cada teléfono inicia sesión una vez con la cuenta existente. Los permisos de esa cuenta determinan el modo de asistencia. La aplicación reutiliza el servidor configurado y toma el modelo como nombre inicial del teléfono. En el operador, inicia sesión una vez y elige el teléfono de la lista. La aplicación registra automáticamente sus claves SSH y obtiene la huella del servidor mediante HTTPS. Las contraseñas se usan al iniciar sesión. El operador conserva un token y el teléfono asistido conserva su identidad SSH en el almacenamiento privado de la app.
+Iniciá sesión una vez para abrir el inventario de dispositivos. Una cuenta con ambos permisos puede controlar dispositivos y activar la asistencia en el propio equipo durante la misma sesión. Oracle · JolufaSoft se selecciona en una instalación nueva y Tailscale · Oracle A1 Hop también aparece en el selector. Las direcciones predeterminadas se pueden sustituir al compilar.
+
+La versión 0.9.11 usa un inventario ampliado. Actualizá `relay-login.py` donde corre `jremote-login.service` y reiniciá el servicio. Las sesiones anteriores siguen listas para consultar dispositivos ya registrados. Volvé a ingresar con la cuenta administradora en los equipos que quieras registrar también para recibir asistencia, así el servidor puede asociar ambas funciones a una sola fila.
+
+**Recordar mi sesión** conserva el acceso en este dispositivo. Si la opción queda desmarcada, el acceso y la disponibilidad duran mientras el proceso siga activo; la contraseña no se guarda. **Cerrar sesión** pide confirmación.
 
 ## Acceso HTTPS con Caddy
 
@@ -76,7 +80,7 @@ La huella SHA-256 de la firma nueva es `2543ca33493683c767852a2bd82f5dd9a53a4950
 
 `bash build-android.sh local` compila explícitamente para pruebas y deja el resultado en `dist/local`.
 
-Para preconfigurar un dominio principal distinto antes de compilar, define `ORG_GRADLE_PROJECT_jremoteDefaultServer` con el nombre completo.
+Para preconfigurar un dominio principal distinto antes de compilar, define `ORG_GRADLE_PROJECT_jremoteDefaultServer` o `ORG_GRADLE_PROJECT_jremoteTailnetServer` con el nombre completo.
 
 ## Control web desde computadora o TV Box
 

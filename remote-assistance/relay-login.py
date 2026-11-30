@@ -91,6 +91,49 @@ class Relay:
             if rec.get("authorized", True) and self.accounts.get(rec["account"], {}).get("enabled")
         ]
 
+    def inventory(self, username, operator_id=None, device_id=None):
+        operators = self.state["operators"]
+        devices = self.list_devices()
+        if operator_id:
+            device_id = operators[operator_id].get("deviceId")
+        else:
+            devices = [row for row in devices if self.state["devices"][row["id"]]["account"] == username]
+        rows = {row["id"]: {**row, "canReceive": True, "canControl": False,
+                            "thisDevice": row["id"] == device_id} for row in devices}
+        for identity, record in operators.items():
+            account = record["account"]
+            if not self.accounts.get(account, {}).get("enabled") or username not in (OPERATOR, account):
+                continue
+            linked = record.get("deviceId")
+            if linked in rows and self.state["devices"][linked]["account"] == account:
+                rows[linked]["canControl"] = True
+                rows[linked]["thisDevice"] |= identity == operator_id
+                continue
+            rows[identity] = {
+                "id": identity, "name": record.get("name", self.accounts[account].get("name", account)),
+                "canReceive": False, "canControl": True, "thisDevice": identity == operator_id,
+                "status": "unknown", "lastSeen": record.get("lastSeen", 0),
+            }
+        return sorted(rows.values(), key=lambda row: (not row["thisDevice"], row["name"].casefold(), row["id"]))
+
+    def device_inventory(self, token):
+        identity = self.device_identity(token)
+        if identity is None:
+            return 403, {}
+        username = self.state["devices"][identity]["account"]
+        return 200, {"items": self.inventory(username, device_id=identity)}
+
+    def device_identity(self, token):
+        if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", token):
+            return None
+        digest = hashlib.sha256(token[7:].encode()).hexdigest()
+        for identity, record in self.state["devices"].items():
+            caps = (record.get("presenceToken", ""), record.get("token", ""))
+            if (record.get("authorized", True) and self.accounts.get(record["account"], {}).get("enabled")
+                    and any(hmac.compare_digest(digest, cap) for cap in caps)):
+                return identity
+        return None
+
     def device_status(self, identity):
         last = self.presence.get(identity)
         if not last:
@@ -109,20 +152,17 @@ class Relay:
             return 400, {}
         if status not in ("ready", "connecting", "adb", "network", "notification", "paused", "error"):
             return 400, {}
-        digest = hashlib.sha256(token[7:].encode()).hexdigest()
-        for identity, record in self.state["devices"].items():
-            caps = (record.get("presenceToken", ""), record.get("token", ""))
-            if (record.get("authorized", True) and self.accounts.get(record["account"], {}).get("enabled")
-                    and any(hmac.compare_digest(digest, cap) for cap in caps)):
-                previous = self.presence.get(identity, {})
-                reported = version or previous.get("version", "")
-                self.presence[identity] = {"status": status, "lastSeen": int(time.time()), "version": reported}
-                now = time.monotonic()
-                if status != previous.get("status") or reported != previous.get("version") or now - self.last_presence_save >= 60:
-                    atomic(self.presence_path, json.dumps(self.presence))
-                    self.last_presence_save = now
-                return 200, {}
-        return 403, {}
+        identity = self.device_identity(token)
+        if identity is None:
+            return 403, {}
+        previous = self.presence.get(identity, {})
+        reported = version or previous.get("version", "")
+        self.presence[identity] = {"status": status, "lastSeen": int(time.time()), "version": reported}
+        now = time.monotonic()
+        if status != previous.get("status") or reported != previous.get("version") or now - self.last_presence_save >= 60:
+            atomic(self.presence_path, json.dumps(self.presence))
+            self.last_presence_save = now
+        return 200, {}
 
     def login(self, data):
         username = data.get("username")
@@ -143,8 +183,9 @@ class Relay:
             self.failures[username] = time.monotonic() + 1
             return 401, {}
         assigned = entry["role"]
-        permissions = (OPERATOR, DEVICE) if assigned == BOTH else (assigned,)
         unified = "publicKeys" in data
+        # Preserve the single-role response expected by older clients.
+        permissions = (OPERATOR, DEVICE) if assigned == BOTH or (username == OPERATOR and unified) else (assigned,)
         if unified:
             if "role" in data or not isinstance(data["publicKeys"], dict):
                 return 400, {}
@@ -173,6 +214,7 @@ class Relay:
                     return 409, {}
             device_data = key, identity, port, name
         if OPERATOR in roles:
+            operator_name = display_name(data.get("name") or entry.get("name", username))
             _, identity = keys[OPERATOR]
             operators = self.state["operators"]
             if identity not in operators and len(operators) >= 50:
@@ -201,10 +243,14 @@ class Relay:
             key, identity = keys[OPERATOR]
             token = secrets.token_urlsafe(32)
             self.state["operators"][identity] = {
-                "key": key, "account": username, "token": hashlib.sha256(token.encode()).hexdigest()
+                "key": key, "account": username, "token": hashlib.sha256(token.encode()).hexdigest(),
+                "name": operator_name, "lastSeen": int(time.time()),
             }
+            if device_data is not None:
+                self.state["operators"][identity]["deviceId"] = device_data[1]
             grants[OPERATOR] = {
-                "token": token, "admin": username == OPERATOR, "devices": self.list_devices()
+                "token": token, "admin": username == OPERATOR, "devices": self.list_devices(),
+                "items": self.inventory(username, operator_id=identity),
             }
         self.commit()
         return 200, {"permissions": grants} if unified else grants[roles[0]]
@@ -246,9 +292,12 @@ class Relay:
         if not token.startswith("Bearer "):
             return 401, {}
         digest = hashlib.sha256(token[7:].encode()).hexdigest()
-        operator = next((rec for rec in self.state["operators"].values()
-                         if hmac.compare_digest(digest, rec["token"])), None)
-        if operator is None:
+        matched = next(((identity, rec) for identity, rec in self.state["operators"].items()
+                        if hmac.compare_digest(digest, rec["token"])), None)
+        if matched is None:
+            return 401, {}
+        identity, operator = matched
+        if not self.accounts.get(operator["account"], {}).get("enabled"):
             return 401, {}
         if path.startswith("/accounts"):
             return self.manage_accounts(path, operator["account"], data)
@@ -262,7 +311,8 @@ class Relay:
             self.commit()
             return 200, {}
         if path == "/devices":
-            return 200, {"devices": self.list_devices()}
+            return 200, {"devices": self.list_devices(),
+                         "items": self.inventory(operator["account"], operator_id=identity)}
         device = self.state["devices"].get(data.get("id"))
         if (device is None or not device.get("authorized", True)
                 or not self.accounts.get(device["account"], {}).get("enabled")):
@@ -355,6 +405,8 @@ class Handler(BaseHTTPRequestHandler):
                     with self.server.state_lock:
                         if path == "/login":
                             status, payload = self.server.relay.login(data)
+                        elif path == "/devices/inventory":
+                            status, payload = self.server.relay.device_inventory(self.headers.get("Authorization", ""))
                         elif path == "/devices/heartbeat":
                             status, payload = self.server.relay.heartbeat(self.headers.get("Authorization", ""), data)
                         elif path in ("/alerts/publish", "/alerts/poll"):

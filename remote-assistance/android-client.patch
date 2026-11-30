@@ -1,16 +1,20 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392f51edbac8bcf8e771903251cc5aca5046..82f0f44721913cd96ce7f48f39411b72168c7dbc 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..74347cb85c6f3c0bda51d7c10dde3d806b2986b9 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -95,6 +95,7 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
+@@ -95,6 +95,11 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
  fun buildConfigString(value: String): String =
      "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
  
 +
++val assistDefaultServer = providers.gradleProperty("jremoteDefaultServer").orElse("remoto.jolufasoft.com")
++val assistTailnetServer = providers.gradleProperty("jremoteTailnetServer")
++    .orElse("jolufa-a1-always-free-2cpu-12gb.tailf7133f.ts.net")
++
  val abiSplitsEnabled = providers.gradleProperty("abiSplits").map {
      it.toBooleanStrictOrNull()
          ?: throw GradleException("abiSplits must be explicitly true or false, e.g. -PabiSplits=true.")
-@@ -105,11 +106,11 @@ android {
+@@ -105,11 +110,13 @@ android {
      compileSdk = 36
  
      defaultConfig {
@@ -20,12 +24,14 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..82f0f44721913cd96ce7f48f39411b72
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 21
-+        versionName = "0.9.10-beta"
++        versionCode = 22
++        versionName = "0.9.11-beta"
++        buildConfigField("String", "ASSIST_DEFAULT_SERVER", buildConfigString(assistDefaultServer.get()))
++        buildConfigField("String", "ASSIST_TAILNET_SERVER", buildConfigString(assistTailnetServer.get()))
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
          buildConfigField("String", "PUBLISHER_NAME", buildConfigString(publisherName))
          buildConfigField("String", "PUBLISHER_EMAIL", buildConfigString(publisherEmail))
-@@ -134,7 +135,8 @@ android {
+@@ -134,7 +141,8 @@ android {
          }
          create("localRelease") {
              initWith(getByName("release"))
@@ -35,7 +41,7 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..82f0f44721913cd96ce7f48f39411b72
              matchingFallbacks += "release"
          }
      }
-@@ -253,6 +255,9 @@ dependencies {
+@@ -253,6 +261,9 @@ dependencies {
      implementation(project(":libadb"))
      implementation(libs.conscrypt.android)
      implementation(libs.bouncycastle.pkix)
@@ -135,10 +141,10 @@ index 8cfd99abc82a069628552cfdcbf08e16a427e534..0cead1066d2fde831afacb82c0ed6b47
  
      private fun show(content: @Composable () -> Unit) {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61aea2df73 100644
+index 21f85d9830c72ec82d664d024a2e90292ffd198b..1cd882ef9f03cd6c33e513302341dfe145a933b9 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
-@@ -3,6 +3,22 @@
+@@ -3,6 +3,26 @@
      xmlns:tools="http://schemas.android.com/tools">
  
      <uses-permission android:name="android.permission.INTERNET" />
@@ -155,13 +161,17 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61
 +
 +    <queries>
 +        <intent><action android:name="android.provider.Telephony.SMS_DELIVER" /></intent>
++        <intent>
++            <action android:name="android.intent.action.MAIN" />
++            <category android:name="android.intent.category.LAUNCHER" />
++        </intent>
 +    </queries>
 +    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 +    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
      <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
      <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" android:maxSdkVersion="33" />
      <!-- Keeps a mirroring session and its remote audio alive while the app is not on screen. -->
-@@ -34,7 +50,8 @@
+@@ -34,7 +54,8 @@
        everywhere. The mirror screen keeps the older Back on every version: see MirrorActivity.
      -->
      <application
@@ -171,7 +181,7 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61
          android:dataExtractionRules="@xml/data_extraction_rules"
          android:enableOnBackInvokedCallback="false"
          tools:targetApi="33"
-@@ -45,34 +62,44 @@
+@@ -45,34 +66,44 @@
          android:supportsRtl="true"
          android:theme="@style/Theme.ScrcpyRemote">
  
@@ -238,7 +248,7 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..d1fb1a7e14c2a1b965776cc1fa27bd61
  
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
-@@ -92,6 +119,23 @@
+@@ -92,6 +123,23 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -419,16 +429,103 @@ index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda331855
 +        }
 +    }
 +}
+diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertFilterEditor.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertFilterEditor.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3e25595423c68d66cfe8899ca00e4f51f684216
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertFilterEditor.kt
+@@ -0,0 +1,80 @@
++package com.scrcpy.remote.alerts
++
++import android.app.Activity
++import android.app.AlertDialog
++import android.text.InputType
++import android.widget.Button
++import android.widget.EditText
++import android.widget.LinearLayout
++import android.widget.TextView
++import androidx.annotation.StringRes
++import com.scrcpy.remote.R
++import com.scrcpy.remote.ui.styleAssistAction
++
++internal class AlertFilterEditor(
++    private val activity: Activity,
++    form: LinearLayout,
++    @StringRes private val title: Int,
++    saved: String,
++    private val phone: Boolean = false,
++) {
++    private val entries = saved.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toMutableList()
++    val value: String get() = entries.joinToString("\n")
++    private val summary = TextView(activity).apply {
++        setTextColor(activity.getColor(R.color.assist_muted))
++        form.addView(this)
++    }
++
++    init {
++        updateSummary()
++        form.addView(Button(activity).apply {
++            setText(title)
++            styleAssistAction()
++            setOnClickListener { showList() }
++        })
++    }
++
++    private fun updateSummary() {
++        summary.text = if (entries.isEmpty()) activity.getString(R.string.alerts_filter_all)
++        else activity.resources.getQuantityString(R.plurals.alerts_filter_count, entries.size, entries.size)
++    }
++
++    private fun showList() {
++        val dialog = AlertDialog.Builder(activity).setTitle(title)
++            .setNegativeButton(R.string.close, null)
++            .setPositiveButton(R.string.alerts_filter_add) { _, _ -> edit(null) }
++        if (entries.isEmpty()) dialog.setMessage(R.string.alerts_filter_all)
++        else dialog.setItems(entries.toTypedArray()) { _, index -> edit(index) }
++        dialog.show()
++    }
++
++    private fun edit(index: Int?) {
++        val input = EditText(activity).apply {
++            setSingleLine()
++            inputType = if (phone) InputType.TYPE_CLASS_PHONE else InputType.TYPE_CLASS_TEXT
++            setHint(if (phone) R.string.alerts_filter_number_hint else R.string.alerts_filter_sender_hint)
++            setText(index?.let(entries::get).orEmpty())
++        }
++        val builder = AlertDialog.Builder(activity).setTitle(title).setView(input)
++            .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.save, null)
++        if (index != null) builder.setNeutralButton(R.string.care_rule_remove) { _, _ ->
++            entries.removeAt(index)
++            updateSummary()
++        }
++        val dialog = builder.create()
++        dialog.setOnShowListener {
++            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
++                val text = input.text.toString().trim()
++                if (text.isEmpty() || text.length > 80 || text.any(Char::isISOControl) ||
++                    entries.withIndex().any { (i, value) -> i != index && value.equals(text, ignoreCase = true) }) {
++                    input.error = activity.getString(R.string.alerts_filter_invalid)
++                } else {
++                    if (index == null) entries.add(text) else entries[index] = text
++                    updateSummary()
++                    dialog.dismiss()
++                }
++            }
++        }
++        dialog.show()
++    }
++}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..a9620e16aeebdf5771d33c76e2836d4997720bf0
+index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6db14ad5c
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,233 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
 +import android.app.role.RoleManager
++import android.content.pm.PackageManager
 +import android.content.Intent
 +import android.os.Build
 +import android.os.Bundle
@@ -455,6 +552,8 @@ index 0000000000000000000000000000000000000000..a9620e16aeebdf5771d33c76e2836d49
 +
 +class AlertSettingsActivity : LockProtectedActivity() {
 +    private lateinit var hidePairingKey: () -> Unit
++    private lateinit var smsPermissionStatus: TextView
++    private lateinit var callPermissionStatus: TextView
 +    private val settings by lazy { RemoteAlerts.prefs(this) }
 +    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
 +        runCatching { AlertDeliveryService.update(this) }
@@ -462,6 +561,37 @@ index 0000000000000000000000000000000000000000..a9620e16aeebdf5771d33c76e2836d49
 +    }
 +
 +    private val requestRole = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
++
++    override fun onResume() {
++        super.onResume()
++        if (::smsPermissionStatus.isInitialized && ::callPermissionStatus.isInitialized) {
++            smsPermissionStatus.setText(if (hasPermission(Manifest.permission.RECEIVE_SMS))
++                R.string.alerts_sms_permission_granted else R.string.alerts_sms_permission_missing)
++            val roles = if (Build.VERSION.SDK_INT >= 29) getSystemService(RoleManager::class.java) else null
++            callPermissionStatus.setText(when {
++                Build.VERSION.SDK_INT < 29 || roles?.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) != true ->
++                    R.string.alerts_role_unavailable
++                !roles.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) -> R.string.alerts_call_permission_missing
++                hasPermission(Manifest.permission.READ_CONTACTS) -> R.string.alerts_call_permission_contacts
++                else -> R.string.alerts_call_permission_unknown_only
++            })
++        }
++    }
++
++    private fun hasPermission(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
++
++    private fun requestCallRole() {
++        if (Build.VERSION.SDK_INT >= 29) {
++            val roles = getSystemService(RoleManager::class.java)
++            if (roles.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
++                if (!roles.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)) {
++                    requestRole.launch(roles.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
++                }
++                return
++            }
++        }
++        Toast.makeText(this, R.string.alerts_role_unavailable, Toast.LENGTH_SHORT).show()
++    }
 +
 +    override fun onPause() {
 +        if (::hidePairingKey.isInitialized) hidePairingKey()
@@ -537,25 +667,45 @@ index 0000000000000000000000000000000000000000..a9620e16aeebdf5771d33c76e2836d49
 +        }
 +        val backup = field(R.string.care_backup_server, RemoteAlerts.BACKUP)
 +        val receive = toggle(R.string.alerts_receive, RemoteAlerts.RECEIVE)
++        fun heading(text: Int) = TextView(this).apply {
++            setText(text)
++            setTextColor(getColor(R.color.assist_text))
++            textSize = 18f
++            setPadding(0, pad, 0, pad / 4)
++            ViewCompat.setAccessibilityHeading(this, true)
++            form.addView(this)
++        }
++        fun permissionStatus() = TextView(this).apply {
++            setTextColor(getColor(R.color.assist_muted))
++            form.addView(this)
++        }
++
++        heading(R.string.alerts_permissions_heading)
++        smsPermissionStatus = permissionStatus()
++        button(R.string.alerts_authorize_sms) {
++            if (!hasPermission(Manifest.permission.RECEIVE_SMS)) {
++                requestPermissions.launch(arrayOf(Manifest.permission.RECEIVE_SMS))
++            }
++        }
++        callPermissionStatus = permissionStatus()
++        button(R.string.alerts_authorize_calls, action = ::requestCallRole)
++        button(R.string.alerts_allow_contacts) {
++            if (!hasPermission(Manifest.permission.READ_CONTACTS)) {
++                requestPermissions.launch(arrayOf(Manifest.permission.READ_CONTACTS))
++            }
++        }
++
++        heading(R.string.alerts_sms_section)
 +        val sms = toggle(R.string.alerts_send_sms, RemoteAlerts.SMS)
 +        val fallback = toggle(R.string.alerts_sms_fallback, RemoteAlerts.LISTENER)
-+        val preview = toggle(R.string.alerts_sms_preview, RemoteAlerts.PREVIEW)
-+        val senders = field(R.string.alerts_senders, RemoteAlerts.SENDERS, multiline = true)
-+        val phrase = field(R.string.alerts_phrase, RemoteAlerts.CONTAINS)
-+        val calls = toggle(R.string.alerts_send_calls, RemoteAlerts.CALL)
-+        val numbers = field(R.string.alerts_numbers, RemoteAlerts.NUMBERS, multiline = true)
 +        button(R.string.alerts_sms_notifications) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-+        button(R.string.alerts_call_role) {
-+            if (Build.VERSION.SDK_INT >= 29) {
-+                val roles = getSystemService(RoleManager::class.java)
-+                if (roles.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
-+                    requestRole.launch(roles.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
-+                } else Toast.makeText(this, R.string.alerts_role_unavailable, Toast.LENGTH_SHORT).show()
-+            } else Toast.makeText(this, R.string.alerts_role_unavailable, Toast.LENGTH_SHORT).show()
-+        }
-+        button(R.string.alerts_allow_contacts) {
-+            requestPermissions.launch(arrayOf(Manifest.permission.READ_CONTACTS))
-+        }
++        val preview = toggle(R.string.alerts_sms_preview, RemoteAlerts.PREVIEW)
++        val senders = AlertFilterEditor(this, form, R.string.alerts_filter_sms, settings.getString(RemoteAlerts.SENDERS, "").orEmpty())
++        val phrase = field(R.string.alerts_phrase, RemoteAlerts.CONTAINS)
++        heading(R.string.alerts_call_section)
++        val calls = toggle(R.string.alerts_send_calls, RemoteAlerts.CALL)
++        val numbers = AlertFilterEditor(this, form, R.string.alerts_filter_calls,
++            settings.getString(RemoteAlerts.NUMBERS, "").orEmpty(), phone = true)
 +        button(R.string.assist_save_account, primary = true) {
 +            val secret = key.text.toString().trim().lowercase(Locale.ROOT)
 +            val server = RelayLogin.resolveServer(host.text.toString())
@@ -578,8 +728,8 @@ index 0000000000000000000000000000000000000000..a9620e16aeebdf5771d33c76e2836d49
 +                .putBoolean(RemoteAlerts.RECEIVE, receive.isChecked).putBoolean(RemoteAlerts.SMS, sms.isChecked)
 +                .putBoolean(RemoteAlerts.LISTENER, fallback.isChecked).putBoolean(RemoteAlerts.PREVIEW, preview.isChecked)
 +                .putBoolean(RemoteAlerts.CALL, calls.isChecked)
-+                .putString(RemoteAlerts.SENDERS, senders.text.toString()).putString(RemoteAlerts.CONTAINS, phrase.text.toString())
-+                .putString(RemoteAlerts.NUMBERS, numbers.text.toString())
++                .putString(RemoteAlerts.SENDERS, senders.value).putString(RemoteAlerts.CONTAINS, phrase.text.toString())
++                .putString(RemoteAlerts.NUMBERS, numbers.value)
 +            if (settings.getString(RemoteAlerts.KEY, "") != secret || RemoteAlerts.server(this) != server ||
 +                settings.getString(RemoteAlerts.BACKUP, "").orEmpty() != spare) {
 +                edit.remove("seen").remove(RemoteAlerts.COMMANDS)
@@ -671,10 +821,10 @@ index 0000000000000000000000000000000000000000..7cd74f391a707d17c403dd178e52a0ed
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..1e15361722a443683d1327895d56404b968ea11f
+index 0000000000000000000000000000000000000000..e38666fac6f7de95bb274850e3e17cac12f71973
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,313 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -841,21 +991,22 @@ index 0000000000000000000000000000000000000000..1e15361722a443683d1327895d56404b
 +        label(R.string.care_local_title)
 +        val share = toggle(R.string.care_share_position, settings.getBoolean(CareSettings.SHARE, false))
 +        val interval = field(R.string.care_interval, settings.getInt(CareSettings.INTERVAL, 60).toString())
-+        val zones = field(R.string.care_areas, settings.getString(CareSettings.AREAS, "").orEmpty(), multiline = true)
-+        val apps = field(R.string.care_packages, settings.getString(CareSettings.PACKAGES, "").orEmpty(), multiline = true)
++        val zones = CareRuleEditor(this, form)
++        zones.zoneList(settings.getString(CareSettings.AREAS, "").orEmpty())
++        zones.appList(settings.getString(CareSettings.PACKAGES, "").orEmpty())
 +        button(R.string.care_usage_access) { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
 +        val number = field(R.string.care_offline_number, settings.getString(CareSettings.OFFLINE, "").orEmpty())
 +        button(R.string.care_start) {
 +            val radius = interval.text.toString().trim().toIntOrNull()
-+            val zoneRules = zones.text.toString().trim()
++            val zoneRules = zones.areaRules
 +            val areaList = CareArea.parse(zoneRules)
-+            val packages = apps.text.toString().trim()
++            val packages = zones.appRules
 +            val phone = number.text.toString().trim()
 +            if (radius == null || radius !in 15..3600) { interval.error = getString(R.string.care_interval_error); return@button }
-+            if (areaList == null) { zones.error = getString(R.string.care_area_error); return@button }
++            if (areaList == null) { toast(R.string.care_area_error); return@button }
 +            if (packages.lineSequence().map(String::trim).filter(String::isNotEmpty)
 +                    .any { !AppPackage.isPackageName(it) }) {
-+                apps.error = getString(R.string.care_package_error); return@button
++                toast(R.string.care_package_error); return@button
 +            }
 +            if (phone.isNotEmpty() && !Regex("[+]?[0-9]{8,15}").matches(phone)) {
 +                number.error = getString(R.string.care_phone_error); return@button
@@ -878,6 +1029,7 @@ index 0000000000000000000000000000000000000000..1e15361722a443683d1327895d56404b
 +            }
 +            if (required.isEmpty()) startCareIfReady() else permission.launch(required.toTypedArray())
 +        }
++        button(R.string.alerts_title) { startActivity(Intent(this, AlertSettingsActivity::class.java)) }
 +        button(R.string.care_pause) {
 +            settings.edit().putBoolean(CareSettings.RUNNING, false).apply()
 +            stopService(Intent(this, CareService::class.java))
@@ -988,10 +1140,10 @@ index 0000000000000000000000000000000000000000..1e15361722a443683d1327895d56404b
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..2f1f1cb80d864b8fe7e5463bdd0648cce6ffaaf6
+index 0000000000000000000000000000000000000000..9cbd8c1133d5962e68071cb54162e793a0751451
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,139 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.content.Context
@@ -1082,6 +1234,8 @@ index 0000000000000000000000000000000000000000..2f1f1cb80d864b8fe7e5463bdd0648cc
 +
 +    fun restore(context: Context, config: Config) {
 +        AvailabilityService.stop(context)
++        com.scrcpy.remote.assist.RelaySession.temporary = null
++        com.scrcpy.remote.assist.AssistPreferences(context).clearReceiver()
 +        context.stopService(Intent(context, AlertDeliveryService::class.java))
 +        context.stopService(Intent(context, CareService::class.java))
 +        context.getSharedPreferences("relay_login", Context.MODE_PRIVATE).edit()
@@ -1672,6 +1826,169 @@ index 0000000000000000000000000000000000000000..237aa0eedc705d560e1cd553359f91b7
 +class StopCareRing : BroadcastReceiver() {
 +    override fun onReceive(context: Context, intent: Intent) {
 +        if (intent.action == CareSettings.STOP) CareNotifications.clear()
++    }
++}
+diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareRuleEditor.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareRuleEditor.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..afb2217c2f6165c8585fde13765fed5c2c5eb319
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/alerts/CareRuleEditor.kt
+@@ -0,0 +1,157 @@
++package com.scrcpy.remote.alerts
++
++import android.app.Activity
++import android.app.AlertDialog
++import android.content.Intent
++import android.text.InputType
++import android.view.View
++import android.widget.Button
++import android.widget.EditText
++import android.widget.LinearLayout
++import android.widget.TextView
++import androidx.annotation.StringRes
++import androidx.core.view.ViewCompat
++import com.scrcpy.remote.R
++import com.scrcpy.remote.ui.styleAssistAction
++
++internal class CareRuleEditor(private val activity: Activity, private val form: LinearLayout) {
++    private val density = activity.resources.displayMetrics.density
++    private var areas = emptyList<CareArea>()
++    private var packages = linkedSetOf<String>()
++    private var originalAreas = ""
++    private var areasEdited = false
++
++    val areaRules: String get() = if (!areasEdited) originalAreas else areas.joinToString("\n") {
++        "${it.name}|${it.lat}|${it.lon}|${it.radius}"
++    }
++    val appRules: String get() = packages.joinToString("\n")
++
++    fun zoneList(saved: String) {
++        originalAreas = saved
++        areas = CareArea.parse(saved).orEmpty()
++        heading(R.string.care_zone_list)
++        val rows = rows()
++        fun render() {
++            rows.removeAllViews()
++            if (areas.isEmpty()) rows.addView(text(activity.getString(R.string.care_zone_empty)))
++            areas.forEachIndexed { index, area ->
++                val label = activity.getString(R.string.care_zone_summary, area.name, area.radius.toInt())
++                rows.addView(action(label) { editZone(index, ::render) })
++            }
++        }
++        render()
++        form.addView(action(activity.getString(R.string.care_zone_add)) { editZone(null, ::render) })
++    }
++
++    fun appList(saved: String) {
++        packages = saved.lineSequence().map(String::trim).filter(String::isNotEmpty).toCollection(linkedSetOf())
++        heading(R.string.care_app_list)
++        val summary = text(appSummary()).also(form::addView)
++        form.addView(action(activity.getString(R.string.care_app_pick)) {
++            val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
++            val installed = activity.packageManager.queryIntentActivities(query, 0).associate {
++                it.activityInfo.packageName to it.loadLabel(activity.packageManager).toString()
++            }.toMutableMap()
++            packages.forEach { installed.putIfAbsent(it, it) }
++            installed.remove(activity.packageName)
++            val options = installed.entries.sortedWith(compareBy({ it.value.lowercase() }, { it.key }))
++            val nameCount = options.groupingBy { it.value }.eachCount()
++            val selected = options.map { it.key in packages }.toBooleanArray()
++            val labels = options.map { if (nameCount[it.value] == 1) it.value else "${it.value} · ${it.key}" }
++            AlertDialog.Builder(activity).setTitle(R.string.care_app_list)
++                .setMultiChoiceItems(labels.toTypedArray(), selected) { _, index, checked -> selected[index] = checked }
++                .setNegativeButton(android.R.string.cancel, null)
++                .setPositiveButton(R.string.save) { _, _ ->
++                    packages = options.filterIndexed { index, _ -> selected[index] }
++                        .mapTo(linkedSetOf()) { it.key }
++                    summary.text = appSummary()
++                }.show()
++        })
++    }
++
++    private fun appSummary() = activity.resources.getQuantityString(
++        R.plurals.care_app_count, packages.size, packages.size,
++    )
++
++    private fun editZone(index: Int?, changed: () -> Unit) {
++        val area = index?.let(areas::get)
++        val body = LinearLayout(activity).apply {
++            orientation = LinearLayout.VERTICAL
++            val p = (20 * density).toInt()
++            setPadding(p, 0, p, 0)
++        }
++        fun field(@StringRes label: Int, value: String, input: Int): EditText = EditText(activity).apply {
++            id = View.generateViewId()
++            setSingleLine()
++            inputType = input
++            setText(value)
++            val inputId = id
++            body.addView(text(activity.getString(label)).apply { labelFor = inputId })
++            body.addView(this)
++        }
++        val decimal = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
++        val name = field(R.string.care_zone_name, area?.name.orEmpty(), InputType.TYPE_CLASS_TEXT)
++        val lat = field(R.string.care_zone_lat, area?.lat?.toString().orEmpty(), decimal)
++        val lon = field(R.string.care_zone_lon, area?.lon?.toString().orEmpty(), decimal)
++        val radius = field(R.string.care_zone_radius, area?.radius?.toString() ?: "150", decimal)
++        val builder = AlertDialog.Builder(activity)
++            .setTitle(if (area == null) R.string.care_zone_add else R.string.care_zone_edit)
++            .setView(android.widget.ScrollView(activity).apply { addView(body) })
++            .setNegativeButton(android.R.string.cancel, null)
++            .setPositiveButton(R.string.save, null)
++        if (index != null) builder.setNeutralButton(R.string.care_rule_remove) { _, _ ->
++            areas = areas.filterIndexed { i, _ -> i != index }
++            areasEdited = true
++            changed()
++        }
++        val dialog = builder.create()
++        dialog.setOnShowListener {
++            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
++                val title = name.text.toString().trim()
++                val entries = listOf(lat, lon, radius).map { it.text.toString().trim().replace(',', '.') }
++                val line = (listOf(title) + entries).joinToString("|")
++                val item = CareArea.parse(line)?.singleOrNull()
++                val next = areas.toMutableList()
++                val conflict = areas.withIndex().any { it.index != index && it.value.name == title }
++                when {
++                    item == null || title.any(Char::isISOControl) -> name.error = activity.getString(R.string.care_area_error)
++                    conflict -> name.error = activity.getString(R.string.care_zone_duplicate)
++                    index == null && areas.size >= 20 -> name.error = activity.getString(R.string.care_zone_limit)
++                    else -> {
++                        if (index == null) next.add(item) else next[index] = item
++                        areas = next
++                        areasEdited = true
++                        changed()
++                        dialog.dismiss()
++                    }
++                }
++            }
++        }
++        dialog.show()
++    }
++
++    private fun heading(@StringRes resource: Int) {
++        form.addView(text(activity.getString(resource)).apply {
++            textSize = 17f
++            ViewCompat.setAccessibilityHeading(this, true)
++        })
++    }
++
++    private fun rows() = LinearLayout(activity).apply {
++        orientation = LinearLayout.VERTICAL
++        form.addView(this)
++    }
++
++    private fun text(value: String) = TextView(activity).apply {
++        text = value
++        setTextColor(activity.getColor(R.color.assist_text))
++        setPadding(0, (8 * density).toInt(), 0, (4 * density).toInt())
++    }
++
++    private fun action(value: String, clicked: () -> Unit) = Button(activity).apply {
++        text = value
++        styleAssistAction()
++        setOnClickListener { clicked() }
++        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = (6 * density).toInt() }
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
@@ -2423,10 +2740,10 @@ index 0000000000000000000000000000000000000000..b17bc7b34e7ad6dca4c2fa7ddd7528e7
 +class AssistDeviceAdmin : DeviceAdminReceiver()
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..22fcef212a0c292cfd5be681dab759f8e01e8e67
+index 0000000000000000000000000000000000000000..4454ef1bce820208215097528f326e24a4656ba1
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,195 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
@@ -2472,10 +2789,15 @@ index 0000000000000000000000000000000000000000..22fcef212a0c292cfd5be681dab759f8
 +    private val prefs = context.getSharedPreferences("remote_assistance", Context.MODE_PRIVATE)
 +
 +    var enabled: Boolean
-+        get() = prefs.getBoolean("enabled", false)
-+        set(value) { prefs.edit().putBoolean("enabled", value).apply() }
++        get() = RelaySession.temporary?.available ?: prefs.getBoolean("enabled", false)
++        set(value) {
++            val temporary = RelaySession.temporary
++            if (temporary != null) temporary.available = value
++            else prefs.edit().putBoolean("enabled", value).apply()
++        }
 +
 +    fun profile(role: AssistRole): AssistProfile {
++        if (role == AssistRole.DEVICE) RelaySession.temporary?.receiver?.let { return it }
 +        val key = role.name
 +        return AssistProfile(
 +            prefs.getString("$key.host", "").orEmpty(),
@@ -2489,6 +2811,14 @@ index 0000000000000000000000000000000000000000..22fcef212a0c292cfd5be681dab759f8
 +            prefs.getString("$key.identityRole", null)?.let(AssistRole::valueOf),
 +            prefs.getString("$key.presenceToken", "").orEmpty(),
 +        )
++    }
++
++    fun clearReceiver() {
++        prefs.edit().putBoolean("enabled", false)
++            .remove("DEVICE.host").remove("DEVICE.port").remove("DEVICE.user")
++            .remove("DEVICE.fingerprint").remove("DEVICE.relayPort").remove("DEVICE.adbPort")
++            .remove("DEVICE.tunnelServer").remove("DEVICE.tunnelToken")
++            .remove("DEVICE.identityRole").remove("DEVICE.presenceToken").apply()
 +    }
 +
 +    fun save(role: AssistRole, profile: AssistProfile) {
@@ -2809,10 +3139,10 @@ index 0000000000000000000000000000000000000000..cb8da846e697097c51db01b1108f077e
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt b/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..edff89543ab3f0cc33301da07b1bad6ad80e60f0
+index 0000000000000000000000000000000000000000..d4d6228be2eb5a3f6a440c01f879356421113283
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,34 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
@@ -2833,8 +3163,7 @@ index 0000000000000000000000000000000000000000..edff89543ab3f0cc33301da07b1bad6a
 +    }
 +
 +    fun publish(context: Context, profile: AssistProfile, state: String) {
-+        val address = context.getSharedPreferences("relay_login", Context.MODE_PRIVATE)
-+            .getString("server.DEVICE", "").orEmpty()
++        val address = RelaySession.server(context, AssistRole.DEVICE)
 +        val token = profile.presenceToken.ifBlank { profile.tunnelToken }
 +        if (!RelayLogin.validServer(address) || token.isBlank()) return
 +        runCatching {
@@ -3482,6 +3811,41 @@ index 0000000000000000000000000000000000000000..c8dcc5d99c1a30f10d08e5f6a99f275b
 +        return profile
 +    }
 +}
+diff --git a/app/src/main/java/com/scrcpy/remote/assist/RelaySession.kt b/app/src/main/java/com/scrcpy/remote/assist/RelaySession.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a07b2d43ea5fe213e3f8cd44e5eb9c86b856bdfb
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/assist/RelaySession.kt
+@@ -0,0 +1,29 @@
++package com.scrcpy.remote.assist
++
++import android.content.Context
++
++internal object RelaySession {
++    data class Temporary(
++        val host: String,
++        val username: String,
++        val operatorToken: String?,
++        val operatorIdentity: AssistRole?,
++        val admin: Boolean,
++        val receiver: AssistProfile?,
++    ) {
++        @Volatile var available = false
++    }
++
++    @Volatile var temporary: Temporary? = null
++
++    fun server(context: Context, role: AssistRole): String {
++        temporary?.let {
++            return when (role) {
++                AssistRole.OPERATOR -> it.host.takeIf { _ -> it.operatorToken != null }.orEmpty()
++                AssistRole.DEVICE -> it.host.takeIf { _ -> it.receiver != null }.orEmpty()
++            }
++        }
++        return context.getSharedPreferences("relay_login", Context.MODE_PRIVATE)
++            .getString("server.${role.name}", "").orEmpty()
++    }
++}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/RelayWebSocket.kt b/app/src/main/java/com/scrcpy/remote/assist/RelayWebSocket.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..ecf001ddc2ba38da13fb2f575a37e78adcb16f0b
@@ -3974,7 +4338,7 @@ index 0000000000000000000000000000000000000000..a84fd3b79abe365cf2acd3513a92f714
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..018c9778ba5a1ad2441c88cb9eb216023a146dc3
+index 0000000000000000000000000000000000000000..2a5582ba7836eeb376630d7b0a0dfd535280a65b
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 @@ -0,0 +1,107 @@
@@ -4022,7 +4386,7 @@ index 0000000000000000000000000000000000000000..018c9778ba5a1ad2441c88cb9eb21602
 +        val preferences = AssistPreferences(this)
 +        val profile = preferences.profile(AssistRole.DEVICE)
 +        val registered = profile.isValid() && RelayLogin.validServer(
-+            login.getString("server.DEVICE", "").orEmpty(),
++            com.scrcpy.remote.assist.RelaySession.server(this, AssistRole.DEVICE),
 +        )
 +        val state = when {
 +            !registered -> R.string.assist_home_setup_required
@@ -5010,10 +5374,10 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa2c744c4c
+index 0000000000000000000000000000000000000000..df969c56ca33feb3c36792988e5b1900793fefa7
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1382 @@
+@@ -0,0 +1,1434 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -5040,6 +5404,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +import android.view.WindowManager
 +import android.widget.ArrayAdapter
 +import android.widget.Button
++import android.widget.CheckBox
 +import android.widget.PopupMenu
 +import android.widget.Spinner
 +import android.widget.EditText
@@ -5073,6 +5438,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +import com.scrcpy.remote.assist.LocalAdbPairingService
 +import com.scrcpy.remote.assist.OperatorTunnel
 +import com.scrcpy.remote.assist.RelayLogin
++import com.scrcpy.remote.assist.RelaySession
 +import com.scrcpy.remote.assist.sshError
 +import kotlinx.coroutines.CancellationException
 +import kotlinx.coroutines.Dispatchers
@@ -5088,9 +5454,14 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +    private var role = AssistRole.OPERATOR
 +    private var busy = false
 +    private lateinit var form: LinearLayout
-+    private lateinit var modes: LinearLayout
-+    private lateinit var operator: RadioButton
-+    private lateinit var assisted: RadioButton
++    private lateinit var signInPanel: LinearLayout
++    private lateinit var inventoryPanel: LinearLayout
++    private lateinit var inventoryRows: LinearLayout
++    private lateinit var inventoryState: TextView
++    private lateinit var localState: TextView
++    private lateinit var localReceive: Button
++    private lateinit var refreshInventoryButton: Button
++    private var hasInventory = false
 +    private lateinit var action: Button
 +    private lateinit var menu: Button
 +    private lateinit var avatar: ImageButton
@@ -5103,6 +5474,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +    private var selectedServer = ""
 +    private lateinit var userInput: EditText
 +    private lateinit var passwordInput: EditText
++    private lateinit var rememberSession: CheckBox
 +
 +    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
 +        if (allowed) activate() else message(R.string.assist_notifications_required)
@@ -5159,15 +5531,20 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +        }
 +        header.addView(menu, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
 +        layout.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(20) })
-+        modes = layout.card()
-+        modes.addView(label(R.string.assist_mode, 14f, bold = true).apply {
++        inventoryPanel = layout.card()
++        inventoryPanel.addView(label(R.string.assist_inventory, 22f, bold = true).apply {
 +            ViewCompat.setAccessibilityHeading(this, true)
-+            setPadding(dp(4), 0, 0, dp(6))
 +        })
-+        operator = modes.mode(R.string.assist_operator, AssistRole.OPERATOR)
-+        assisted = modes.mode(R.string.assist_device, AssistRole.DEVICE)
++        inventoryState = label(R.string.assist_inventory_loading, 14f, tone = R.color.assist_muted)
++            .also(inventoryPanel::addView)
++        inventoryRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also(inventoryPanel::addView)
++        refreshInventoryButton = inventoryPanel.button(R.string.assist_refresh, inline = true, callback = ::refreshDevices)
++        val local = inventoryPanel.card()
++        local.addView(label(R.string.assist_this_device, 16f, bold = true))
++        localState = label(R.string.assist_disabled, 14f, tone = R.color.assist_muted).also(local::addView)
++        localReceive = local.button(R.string.assist_enable, callback = ::toggleAvailability)
 +
-+        val panel = layout.card()
++        val panel = layout.card().also { signInPanel = it }
 +        signInHeading = label(R.string.assist_sign_in, 22f, bold = true).apply {
 +            ViewCompat.setAccessibilityHeading(this, true)
 +            setPadding(0, 0, 0, dp(8))
@@ -5178,21 +5555,21 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +        userInput = form.usernameField()
 +        passwordInput = form.field(R.string.assist_password, PASSWORD_INPUT)
 +        passwordReveal = form.button(R.string.assist_show_password, inline = true) { setPasswordVisible(!passwordVisible()) }
++        rememberSession = CheckBox(this).apply {
++            setText(R.string.assist_remember_session)
++            setTextColor(getColor(R.color.assist_text))
++            buttonTintList = ColorStateList.valueOf(getColor(R.color.assist_accent))
++            minHeight = dp(48)
++            form.addView(this)
++        }
 +        servers = panel.button(R.string.assist_choose_server, inline = true) { chooseServer(servers) }
 +        phoneNameOption = panel.button(R.string.assist_edit_name_optional, inline = true, callback = ::editLocalPhoneName)
 +        feedback = label(R.string.assist_invalid, 14f, tone = R.color.assist_error).apply {
 +            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
 +            visibility = View.GONE
 +            setPadding(0, dp(10), 0, dp(4))
-+        }.also(panel::addView)
++        }.also { layout.addView(it, layout.indexOfChild(panel)) }
 +        action = panel.button(R.string.assist_sign_in, primary = true, callback = ::submit)
-+        val tools = layout.card()
-+        tools.addView(label(R.string.assist_adb_tools_heading, 14f, bold = true).apply {
-+            ViewCompat.setAccessibilityHeading(this, true)
-+            setPadding(dp(4), 0, 0, dp(6))
-+        })
-+        tools.button(R.string.assist_local_devices) { startActivity(Intent(this, MainActivity::class.java)) }
-+        tools.button(R.string.assist_local_adb_setup, callback = ::showLocalAdbStatus)
 +        listOf(userInput, passwordInput).forEach { field ->
 +            field.doAfterTextChanged { field.error = null; feedback.visibility = View.GONE }
 +        }
@@ -5208,56 +5585,57 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +        }
 +        setContentView(page)
 +        loadRole()
++        savedInstanceState?.let { rememberSession.isChecked = it.getBoolean("rememberSession", rememberSession.isChecked) }
 +        lifecycleScope.launch { AvailabilityService.status.collect { render() } }
 +    }
 +
 +    override fun onResume() {
 +        super.onResume()
 +        render()
++        if (enrolled() && (AppLock(this).mode == AppLock.Mode.OFF || AppLock.unlocked)) refreshDevices()
 +    }
 +
 +    override fun onSaveInstanceState(outState: Bundle) {
 +        outState.putString("role", role.name)
++        outState.putBoolean("rememberSession", rememberSession.isChecked)
 +        super.onSaveInstanceState(outState)
 +    }
 +
 +    private fun account(role: AssistRole = this.role): String =
 +        if (role == AssistRole.DEVICE) "remote-device-01" else "remote-operator-01"
 +
-+    private fun server(): String = RelayLogin.resolveServer(login.getString("server.${role.name}", "").orEmpty())
-+    private fun token(): String = login.getString("token", "").orEmpty()
++    private fun server(mode: AssistRole = role): String = RelayLogin.resolveServer(RelaySession.server(this, mode))
++    private fun token(): String = RelaySession.temporary?.let { it.operatorToken.orEmpty() }
++        ?: login.getString("token", "").orEmpty()
++
++    private fun username(mode: AssistRole): String = RelaySession.temporary?.username
++        ?: login.getString("username.${mode.name}", "").orEmpty()
 +
 +    private fun enrolled(mode: AssistRole = role): Boolean =
-+        !login.getString("server.${mode.name}", "").isNullOrBlank() &&
++        server(mode).isNotBlank() &&
 +            if (mode == AssistRole.DEVICE) preferences.profile(mode).isValid() else token().isNotEmpty()
 +
 +    private fun migrateSession() {
-+        if (!login.getBoolean("singleSession", false)) {
-+            val keep = if (enrolled(role)) role else AssistRole.entries.firstOrNull { enrolled(it) }
-+            val edit = login.edit().putBoolean("singleSession", true)
-+            if (keep != null) {
-+                role = keep
-+                val other = if (keep == AssistRole.OPERATOR) AssistRole.DEVICE else AssistRole.OPERATOR
-+                edit.remove("server.${other.name}")
-+                if (keep == AssistRole.OPERATOR) AvailabilityService.stop(this)
-+                else edit.remove("token").remove("admin")
-+            }
-+            edit.apply()
++        val sameAccount = server(AssistRole.OPERATOR) == server(AssistRole.DEVICE) &&
++            login.getString("username.OPERATOR", null) == login.getString("username.DEVICE", null)
++        if (enrolled(AssistRole.OPERATOR) && enrolled(AssistRole.DEVICE) && !sameAccount &&
++            !login.getBoolean("singleSession", false)) {
++            val other = if (role == AssistRole.OPERATOR) AssistRole.DEVICE else AssistRole.OPERATOR
++            login.edit().remove("server.${other.name}").apply()
++            if (other == AssistRole.DEVICE) AvailabilityService.stop(this)
++            else login.edit().remove("token").remove("admin").apply()
 +        }
++        login.edit().putBoolean("singleSession", true).apply()
 +        if (!enrolled(role)) role = AssistRole.entries.firstOrNull { enrolled(it) } ?: role
 +    }
 +
-+    private fun chooseRole(next: AssistRole) {
-+        if (next == role || busy || !enrolled(next)) return
-+        if (role == AssistRole.DEVICE && preferences.enabled) AvailabilityService.stop(this)
-+        role = next
-+        login.edit().putBoolean("receiveRole", role == AssistRole.DEVICE).apply()
-+        render()
-+    }
-+
 +    private fun loadRole() {
-+        updateSelectedServer(server().ifBlank { login.getString("lastServer", "").orEmpty() }.ifBlank { customServers().minOrNull().orEmpty() })
-+        userInput.setText(login.getString("username.${role.name}", "").orEmpty())
++        updateSelectedServer(listOf(server(), login.getString("lastServer", "").orEmpty(), BuildConfig.ASSIST_DEFAULT_SERVER)
++            .map(RelayLogin::resolveServer).firstOrNull(RelayLogin::validServer).orEmpty())
++        rememberSession.isChecked = login.getBoolean(
++            "rememberSession", enrolled() || login.getString("username.${role.name}", "").orEmpty().isNotEmpty(),
++        )
++        userInput.setText(if (rememberSession.isChecked) username(role) else "")
 +        passwordInput.setText("")
 +        setPasswordVisible(false)
 +        render()
@@ -5306,51 +5684,39 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +    }
 +
 +    private fun render() {
-+        val receive = role == AssistRole.DEVICE
 +        val registered = enrolled()
 +        updateAvatar()
-+        updateMode(operator, !receive)
-+        updateMode(assisted, receive)
-+        listOf(servers, avatar, userInput, passwordInput, passwordReveal)
++        listOf(servers, avatar, userInput, passwordInput, passwordReveal, rememberSession)
 +            .forEach { it.isEnabled = !busy }
-+        modes.visibility = if (registered) View.VISIBLE else View.GONE
-+        operator.isEnabled = !busy && enrolled(AssistRole.OPERATOR)
-+        assisted.isEnabled = !busy && enrolled(AssistRole.DEVICE)
-+        signInHeading.visibility = if (registered) View.GONE else View.VISIBLE
++        inventoryPanel.visibility = if (registered) View.VISIBLE else View.GONE
++        localState.setText(when {
++            !enrolled(AssistRole.DEVICE) -> R.string.assist_receive_not_available
++            preferences.enabled -> AvailabilityService.status.value
++            else -> R.string.assist_disabled
++        })
++        localReceive.visibility = if (enrolled(AssistRole.DEVICE)) View.VISIBLE else View.GONE
++        localReceive.setText(if (preferences.enabled) R.string.assist_disable else R.string.assist_enable)
++        localReceive.isEnabled = !busy
++        refreshInventoryButton.isEnabled = !busy
++        signInPanel.visibility = if (registered) View.GONE else View.VISIBLE
++        signInHeading.visibility = signInPanel.visibility
 +        servers.visibility = signInHeading.visibility
 +        phoneNameOption.visibility = signInHeading.visibility
 +        phoneNameOption.isEnabled = !busy
 +        form.visibility = if (registered) View.GONE else View.VISIBLE
-+        status.setText(when {
-+            busy -> R.string.assist_connecting
-+            receive && preferences.enabled -> AvailabilityService.status.value
-+            receive && registered -> R.string.assist_disabled
-+            !receive && registered -> R.string.assist_operator_ready
-+            else -> R.string.assist_login_hint
-+        })
-+        action.setText(when {
-+            receive && preferences.enabled -> R.string.assist_disable
-+            receive && registered -> R.string.assist_enable
-+            registered -> R.string.assist_devices
-+            else -> R.string.assist_sign_in
-+        })
++        status.visibility = signInHeading.visibility
++        status.setText(if (busy) R.string.assist_connecting else R.string.assist_login_hint)
++        action.visibility = signInHeading.visibility
 +        action.isEnabled = !busy
 +        menu.isEnabled = !busy
 +    }
 +
 +    private fun submit() {
-+        if (role == AssistRole.DEVICE && preferences.enabled) {
-+            AvailabilityService.stop(this)
-+            render()
-+            return
-+        }
-+        if (enrolled()) {
-+            if (role == AssistRole.DEVICE) enableAvailability() else refreshDevices()
-+            return
-+        }
++        if (enrolled()) return
 +        val host = selectedServer
 +        val username = normalizeUsername(userInput.text.toString())
 +        val password = passwordInput.text.toString()
++        val remember = rememberSession.isChecked
 +        val storedName = login.getString("deviceName", Build.MODEL).orEmpty().trim()
 +        val name = storedName.filterNot(Char::isISOControl).take(60).ifBlank { "Android" }
 +        feedback.visibility = View.GONE
@@ -5394,17 +5760,27 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +                )
 +            }
 +            check(operatorToken != null || deviceProfile != null)
++            val operatorIdentity = (if (grants == null) legacyIdentity else AssistRole.OPERATOR).takeIf { operatorGrant != null }
++            val admin = operatorGrant?.optBoolean("admin", username == account(AssistRole.OPERATOR)) ?: false
 +            val edit = login.edit().putString("lastServer", host).putString("deviceName", name)
++                .putBoolean("rememberSession", remember)
++                .remove("server.DEVICE").remove("server.OPERATOR").remove("token").remove("admin").remove("operatorIdentity")
++                .remove("username.DEVICE").remove("username.OPERATOR")
 +            rememberServer(edit, host)
-+            if (deviceProfile != null) {
-+                preferences.save(AssistRole.DEVICE, deviceProfile)
-+                edit.putString("server.DEVICE", host).putString("username.DEVICE", username)
-+            }
-+            if (operatorGrant != null) {
-+                edit.putString("server.OPERATOR", host).putString("username.OPERATOR", username)
-+                    .putString("token", operatorToken)
-+                    .putString("operatorIdentity", (if (grants == null) legacyIdentity else AssistRole.OPERATOR).name)
-+                    .putBoolean("admin", operatorGrant.optBoolean("admin", username == account(AssistRole.OPERATOR)))
++            if (remember) {
++                RelaySession.temporary = null
++                if (deviceProfile != null) {
++                    preferences.save(AssistRole.DEVICE, deviceProfile)
++                    edit.putString("server.DEVICE", host).putString("username.DEVICE", username)
++                }
++                if (operatorToken != null) {
++                    edit.putString("server.OPERATOR", host).putString("username.OPERATOR", username)
++                        .putString("token", operatorToken).putString("operatorIdentity", operatorIdentity?.name)
++                        .putBoolean("admin", admin)
++                }
++            } else {
++                preferences.clearReceiver()
++                RelaySession.temporary = RelaySession.Temporary(host, username, operatorToken, operatorIdentity, admin, deviceProfile)
 +            }
 +            if (grants != null && operatorGrant != null && deviceProfile != null) {
 +                role = if (login.getBoolean("receiveRole", false)) AssistRole.DEVICE else AssistRole.OPERATOR
@@ -5413,11 +5789,18 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +            }
 +            edit.putBoolean("receiveRole", role == AssistRole.DEVICE).apply()
 +            passwordInput.setText("")
++            if (operatorGrant != null) showDevices(operatorGrant)
++            loadInventory()
 +        }
 +    }
 +
 +    private fun logOut() {
 +        AvailabilityService.stop(this)
++        RelaySession.temporary = null
++        preferences.clearReceiver()
++        hasInventory = false
++        inventoryRows.removeAllViews()
++        inventoryState.setText(R.string.assist_inventory_loading)
 +        login.edit().remove("server.DEVICE").remove("server.OPERATOR")
 +            .remove("token").remove("admin").remove("operatorIdentity").apply()
 +        loadRole()
@@ -5448,21 +5831,30 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +        dialog.show()
 +    }
 +
++    private val presetServers by lazy {
++        linkedMapOf(
++            RelayLogin.resolveServer(BuildConfig.ASSIST_DEFAULT_SERVER) to R.string.assist_server_oracle,
++            RelayLogin.resolveServer(BuildConfig.ASSIST_TAILNET_SERVER) to R.string.assist_server_tailscale,
++        ).filterKeys(RelayLogin::validServer)
++    }
++
++    private fun serverLabel(host: String): String = presetServers[host]?.let { getString(it) } ?: host
++
 +    private fun rememberServer(edit: SharedPreferences.Editor, host: String) {
-+        if (RelayLogin.validServer(host)) edit.putStringSet("customServers", customServers() + host)
++        if (RelayLogin.validServer(host) && host !in presetServers) edit.putStringSet("customServers", customServers() + host)
 +    }
 +
 +    private fun updateSelectedServer(host: String) {
 +        selectedServer = host
 +        servers.text = if (host.isEmpty()) getString(R.string.assist_configure_first_server)
-+            else getString(R.string.assist_server_selected, host)
++            else getString(R.string.assist_server_selected, serverLabel(host))
 +    }
 +
 +    private fun chooseServer(anchor: View) {
-+        val choices = (customServers() + selectedServer).filter(RelayLogin::validServer).sorted()
++        val choices = (presetServers.keys + customServers().sorted() + selectedServer).filter(RelayLogin::validServer)
 +        if (choices.isEmpty()) { editServer(null); return }
 +        PopupMenu(this, anchor).apply {
-+            choices.forEachIndexed { index, title -> menu.add(0, index, index, title) }
++            choices.forEachIndexed { index, host -> menu.add(0, index, index, serverLabel(host)) }
 +            setOnMenuItemClickListener { item ->
 +                selectServer(choices[item.itemId])
 +                true
@@ -5491,10 +5883,14 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +    }
 +
 +    private fun configureServers() {
-+        val editable = customServers().sorted()
-+        val options = editable + getString(R.string.assist_add_server)
++        val presets = presetServers.keys.toList()
++        val editable = (customServers() - presetServers.keys).sorted()
++        val options = presets.map(::serverLabel) + editable + getString(R.string.assist_add_server)
 +        AlertDialog.Builder(this).setTitle(R.string.assist_server_settings)
-+            .setItems(options.toTypedArray()) { _, index -> editServer(editable.getOrNull(index)) }
++            .setItems(options.toTypedArray()) { _, index ->
++                if (index in presets.indices) selectServer(presets[index])
++                else editServer(editable.getOrNull(index - presets.size))
++            }
 +            .setNegativeButton(android.R.string.cancel, null).show()
 +    }
 +
@@ -5533,8 +5929,8 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +        val remaining = customServers() - existing.orEmpty()
 +        val saved = if (host == null) remaining else remaining + host
 +        val edit = login.edit().putStringSet("customServers", saved)
-+        if (!enrolled() && (selectedServer.isEmpty() || selectedServer == existing)) {
-+            val replacement = host ?: saved.minOrNull().orEmpty()
++        if (!enrolled() && (selectedServer.isEmpty() || existing != null && selectedServer == existing)) {
++            val replacement = host ?: presetServers.keys.firstOrNull() ?: saved.minOrNull().orEmpty()
 +            edit.putString("lastServer", replacement)
 +            updateSelectedServer(replacement)
 +            passwordInput.setText("")
@@ -5552,7 +5948,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +    private fun accountAvatarKey(host: String, username: String) = "avatar.account.$host/$username"
 +
 +    private fun avatarKey(): String = if (enrolled()) {
-+        accountAvatarKey(server(), login.getString("username.${role.name}", account()).orEmpty())
++        accountAvatarKey(server(), username(role).ifBlank { account() })
 +    } else {
 +        "avatar.${role.name}"
 +    }
@@ -5595,27 +5991,53 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +        dialog.show()
 +    }
 +
-+    private fun refreshDevices() {
-+        runNetwork {
-+            val host = server()
-+            val auth = token()
-+            val response = withContext(Dispatchers.IO) { RelayLogin.request(host, "devices", JSONObject(), auth) }
++    private fun refreshDevices() = runNetwork { loadInventory() }
++
++    private suspend fun loadInventory() {
++        try {
++            val response = if (enrolled(AssistRole.OPERATOR)) accountRequest("devices", JSONObject())
++            else {
++                val host = server(AssistRole.DEVICE)
++                val profile = preferences.profile(AssistRole.DEVICE)
++                val capability = profile.presenceToken.ifBlank { profile.tunnelToken }
++                withContext(Dispatchers.IO) { RelayLogin.request(host, "devices/inventory", JSONObject(), capability) }
++            }
 +            showDevices(response)
++        } catch (error: LoginException) {
++            if (error.status == 401) throw error
++            if (!hasInventory) inventoryState.setText(
++                if (error.status == 404) R.string.assist_inventory_needs_update else R.string.assist_inventory_unavailable,
++            )
++        } catch (error: java.io.IOException) {
++            inventoryState.setText(R.string.assist_inventory_unavailable)
++            inventoryState.visibility = View.VISIBLE
 +        }
 +    }
 +
 +    private fun showDevices(response: JSONObject) {
-+        val devices = response.getJSONArray("devices")
-+        if (devices.length() == 0) {
-+            message(R.string.assist_no_devices)
-+            return
-+        }
-+        val rows = (0 until devices.length()).map { devices.getJSONObject(it) }
-+        val names = rows.map { it.getString("name") }
-+        val labels = names.mapIndexed { index, name ->
-+            val row = rows[index]
-+            val base = if (names.count { it == name } == 1) name else "$name · ${row.getString("id").take(5)}"
-+            val state = getString(when (row.optString("status")) {
++        val rows = response.optJSONArray("items") ?: response.optJSONArray("devices") ?: org.json.JSONArray()
++        val legacy = !response.has("items")
++        hasInventory = true
++        inventoryRows.removeAllViews()
++        inventoryState.visibility = if (rows.length() == 0 || legacy) View.VISIBLE else View.GONE
++        inventoryState.setText(if (legacy) R.string.assist_inventory_needs_update else R.string.assist_no_devices)
++        for (index in 0 until rows.length()) {
++            val row = rows.optJSONObject(index) ?: continue
++            val id = row.optString("id").takeIf(String::isNotBlank) ?: continue
++            val name = row.optString("name")
++            val own = row.optBoolean("thisDevice")
++            val receiver = row.optBoolean("canReceive", legacy)
++            val controller = row.optBoolean("canControl")
++            val card = inventoryRows.card()
++            val nameView = label(R.string.assist_inventory, 18f, bold = true).apply { text = name }
++            card.addView(nameView)
++            card.addView(label(when {
++                own -> R.string.assist_this_device
++                controller && receiver -> R.string.assist_inventory_both
++                controller -> R.string.assist_inventory_controller
++                else -> R.string.assist_device
++            }, 14f, tone = R.color.assist_muted).apply { setPadding(0, dp(4), 0, 0) })
++            if (receiver) card.addView(label(when (row.optString("status")) {
 +                "ready" -> R.string.assist_presence_ready
 +                "connecting" -> R.string.assist_connecting
 +                "adb" -> R.string.assist_presence_adb
@@ -5624,25 +6046,33 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +                "paused" -> R.string.assist_disabled
 +                "error" -> R.string.assist_presence_error
 +                else -> R.string.assist_presence_unknown
-+            })
++            }, 14f))
++            row.optString("version").takeIf(String::isNotBlank)?.let { version ->
++                card.addView(label(R.string.app_name, 13f, tone = R.color.assist_muted).apply { text = version })
++            }
 +            val seen = row.optLong("lastSeen")
-+            val version = row.optString("version").takeIf { it.isNotBlank() }
-+            val label = if (version == null) "$base · $state" else "$base · $state · $version"
-+            if (seen <= 0) label
-+            else "$label\n" + getString(R.string.assist_last_seen,
-+                java.text.DateFormat.getDateTimeInstance().format(java.util.Date(seen * 1000)))
-+        }
-+        chooseFrom(R.string.assist_devices, labels, R.string.assist_connect_device,
-+            if (canAdminister()) R.string.assist_rename else null,
-+            onSelect = { connect(rows[it].getString("id")) },
-+            onAlternate = { index ->
-+                val row = rows[index]
-+                editName(row.getString("name")) { name ->
-+                    accountRequest("devices/name", JSONObject().put("id", row.getString("id")).put("name", name))
-+                    showDevices(accountRequest("devices", JSONObject()))
++            if (seen > 0) card.addView(label(R.string.assist_last_seen, 13f, tone = R.color.assist_muted).apply {
++                text = getString(R.string.assist_last_seen,
++                    java.text.DateFormat.getDateTimeInstance().format(java.util.Date(seen * 1000)))
++            })
++            if (!own && receiver && enrolled(AssistRole.OPERATOR)) {
++                card.button(R.string.assist_connect_device, primary = true) { connect(id) }
++                if (canAdminister()) card.button(R.string.assist_rename, inline = true) {
++                    editName(name) { updated ->
++                        accountRequest("devices/name", JSONObject().put("id", id).put("name", updated))
++                        loadInventory()
++                    }
 +                }
-+            },
-+        )
++            }
++        }
++    }
++
++    private fun toggleAvailability() {
++        if (busy || !enrolled(AssistRole.DEVICE)) return
++        if (preferences.enabled) {
++            AvailabilityService.stop(this)
++            render()
++        } else enableAvailability()
 +    }
 +
 +    private fun chooseFrom(
@@ -5719,7 +6149,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +    }
 +
 +    private fun connect(id: String) {
-+        val host = server()
++        val host = server(AssistRole.OPERATOR)
 +        val auth = token()
 +        runNetwork {
 +            var pending: Session? = null
@@ -5727,7 +6157,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +                val port = withContext(Dispatchers.IO) {
 +                    val response = RelayLogin.request(host, "connect", JSONObject().put("id", id), auth)
 +                    val profile: AssistProfile = RelayLogin.profile(response, host, account(AssistRole.OPERATOR), auth)
-+                        .copy(identityRole = login.getString("operatorIdentity", null)?.let(AssistRole::valueOf))
++                        .copy(identityRole = RelaySession.temporary?.operatorIdentity ?: login.getString("operatorIdentity", null)?.let(AssistRole::valueOf))
 +                    val session = AssistSsh.session(applicationContext, AssistRole.OPERATOR, profile)
 +                    pending = session
 +                    session.connect(12_000)
@@ -5751,7 +6181,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +    }
 +
 +    private fun activate() {
-+        if (role != AssistRole.DEVICE || !enrolled() || !AvailabilityService.canNotify(this)) {
++        if (!enrolled(AssistRole.DEVICE) || !AvailabilityService.canNotify(this)) {
 +            message(R.string.assist_notifications_required)
 +            return
 +        }
@@ -5776,7 +6206,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +            } catch (error: CancellationException) {
 +                throw error
 +            } catch (error: LoginException) {
-+                if (error.status == 401 && role == AssistRole.OPERATOR && enrolled()) logOut()
++                if (error.status == 401 && enrolled(AssistRole.OPERATOR)) logOut()
 +                message(when (error.status) {
 +                    401 -> R.string.assist_password_error
 +                    429 -> R.string.assist_login_retry
@@ -5797,7 +6227,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +    }
 +
 +    private suspend fun accountRequest(path: String, data: JSONObject): JSONObject {
-+        val host = server()
++        val host = server(AssistRole.OPERATOR)
 +        val auth = token()
 +        return withContext(Dispatchers.IO) { RelayLogin.request(host, path, data, auth) }
 +    }
@@ -6019,7 +6449,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +                        if (existing == null) data.put("role", newRole).put("name", displayName)
 +                        runNetwork {
 +                            accountRequest(if (existing == null) "accounts/create" else "accounts/password", data)
-+                            if (name == login.getString("username.OPERATOR", null)) logOut()
++                            if (name == username(AssistRole.OPERATOR)) logOut()
 +                            message(R.string.assist_account_saved)
 +                        }
 +                    }
@@ -6030,7 +6460,7 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +    }
 +
 +    private fun canAdminister(): Boolean =
-+        role == AssistRole.OPERATOR && enrolled() && login.getBoolean("admin", true)
++        enrolled(AssistRole.OPERATOR) && (RelaySession.temporary?.admin ?: login.getBoolean("admin", false))
 +
 +    private fun openMenu(anchor: View) {
 +        if (busy) return
@@ -6041,14 +6471,16 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +        }
 +        popup.menu.add(0, R.string.assist_local_lock, 1, R.string.assist_local_lock)
 +        if (AppLock(this).mode != AppLock.Mode.OFF) popup.menu.add(0, R.string.assist_lock_now, 2, R.string.assist_lock_now)
-+        if (enrolled()) popup.menu.add(0, R.string.assist_sign_out, 3, R.string.assist_sign_out)
 +        popup.menu.add(0, R.string.assist_server_settings, 5, R.string.assist_server_settings)
 +        popup.menu.add(0, R.string.assist_help, 6, R.string.assist_help)
 +        popup.menu.add(0, R.string.alerts_title, 7, R.string.alerts_title)
 +        popup.menu.add(0, R.string.care_title, 8, R.string.care_title)
 +        if (enrolled(AssistRole.DEVICE)) popup.menu.add(0, R.string.assist_home_title, 9, R.string.assist_home_title)
 +        popup.menu.add(0, R.string.assist_device_tools, 10, R.string.assist_device_tools)
++        popup.menu.add(0, R.string.assist_local_devices, 11, R.string.assist_local_devices)
++        popup.menu.add(0, R.string.assist_local_adb_setup, 12, R.string.assist_local_adb_setup)
 +        popup.menu.add(0, R.string.backup_title, 11, R.string.backup_title)
++        if (enrolled()) popup.menu.add(0, R.string.assist_sign_out, 99, R.string.assist_sign_out)
 +        popup.setOnMenuItemClickListener { item ->
 +            when (item.itemId) {
 +                R.string.assist_accounts -> loadAccounts()
@@ -6056,6 +6488,8 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +                R.string.assist_local_lock -> verifyLockSettings()
 +                R.string.assist_home_title -> showAssistedHomeSettings()
 +                R.string.assist_device_tools -> showDeviceTools()
++                R.string.assist_local_devices -> startActivity(Intent(this, MainActivity::class.java))
++                R.string.assist_local_adb_setup -> showLocalAdbStatus()
 +                R.string.backup_title -> startActivity(Intent(this, com.scrcpy.remote.alerts.CareBackupActivity::class.java))
 +                R.string.assist_lock_now -> {
 +                    AppLock.unlocked = false
@@ -6063,7 +6497,10 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +                    findViewById<View>(android.R.id.content).visibility = View.INVISIBLE
 +                    startActivity(android.content.Intent(this, AssistLockActivity::class.java))
 +                }
-+                R.string.assist_sign_out -> logOut()
++                R.string.assist_sign_out -> AlertDialog.Builder(this)
++                    .setTitle(R.string.assist_sign_out).setMessage(R.string.assist_sign_out_confirm)
++                    .setNegativeButton(android.R.string.cancel, null)
++                    .setPositiveButton(R.string.assist_sign_out) { _, _ -> logOut() }.show()
 +                R.string.assist_server_settings -> configureServers()
 +                R.string.care_title -> startActivity(Intent(this, com.scrcpy.remote.alerts.CareActivity::class.java))
 +                R.string.alerts_title -> startActivity(Intent(this, com.scrcpy.remote.alerts.AlertSettingsActivity::class.java))
@@ -6285,27 +6722,6 @@ index 0000000000000000000000000000000000000000..4788cae1395af7a4c3564705cfb7b9fa
 +        this@card.addView(this, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
 +    }
 +
-+    private fun LinearLayout.mode(@StringRes title: Int, mode: AssistRole): RadioButton =
-+        RadioButton(this@RemoteAssistActivity).apply {
-+            setText(title)
-+            setTextColor(getColor(R.color.assist_text))
-+            textSize = 16f
-+            minHeight = dp(50)
-+            buttonTintList = ColorStateList.valueOf(getColor(R.color.assist_accent))
-+            compoundDrawablePadding = dp(10)
-+            setOnClickListener { chooseRole(mode) }
-+            this@mode.addView(this, LinearLayout.LayoutParams(-1, -2))
-+        }
-+
-+    private fun updateMode(button: RadioButton, selected: Boolean) {
-+        button.isChecked = selected
-+        button.isEnabled = !busy
-+        button.background = RippleDrawable(
-+            ColorStateList.valueOf(getColor(R.color.assist_border)),
-+            shape(if (selected) R.color.assist_selected else R.color.assist_surface), null,
-+        )
-+    }
-+
 +    private fun LinearLayout.button(
 +        @StringRes text: Int,
 +        primary: Boolean = false,
@@ -6492,10 +6908,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..59e7e2056e573d76318d40a33ab9f4aca8033220
+index 0000000000000000000000000000000000000000..9a754ff75c15ae35cc80574ea57528d91c7201cf
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,327 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -6510,7 +6926,9 @@ index 0000000000000000000000000000000000000000..59e7e2056e573d76318d40a33ab9f4ac
 +    <string name="assist_wait_adb">ADB local sin autorización o sin conexión. Abre Configurar ADB de este teléfono.</string>
 +    <string name="assist_available">Disponible</string>
 +    <string name="assist_help">Ayuda</string>
-+    <string name="assist_help_body">JolufaSoft Remote es gratuito. En el teléfono asistido, inicia sesión en Recibir asistencia y pulsa Activar asistencia permanente. En el operador, abre Dar asistencia y elige el teléfono en la lista.\n\nEn Elegir servidor, guardá el dominio HTTPS del relay que usen ambos teléfonos. También podés usar Tailscale si está configurado. Para recibir asistencia, vinculá primero el ADB de este teléfono.</string>
++    <string name="assist_help_body">Iniciá sesión con tu cuenta para ver los dispositivos registrados. Elegí un dispositivo de la lista para dar asistencia. Para habilitarla en este teléfono, configurá ADB una vez y usá el botón en «Este dispositivo».
++
++La conexión local por ADB está disponible en el menú para equipos en la misma red.</string>
 +    <string name="assist_invalid">Revisa el servidor, el usuario, la contraseña y el nombre del teléfono.</string>
 +    <string name="assist_key_error">No se pudo abrir o generar la clave SSH de este teléfono.</string>
 +    <string name="assist_host_key_error">La clave ECDSA del servidor no coincide con la huella configurada.</string>
@@ -6596,7 +7014,7 @@ index 0000000000000000000000000000000000000000..59e7e2056e573d76318d40a33ab9f4ac
 +    <string name="assist_avatar_fox">Zorro</string>
 +    <string name="assist_avatar_planet">Planeta</string>
 +    <string name="assist_title">%1$s · %2$s</string>
-+    <string name="assist_local_devices">Dispositivos ADB</string>
++    <string name="assist_local_devices">Conexión local por ADB</string>
 +    <string name="assist_adb_port_unreachable">La aplicación todavía no puede autenticarse con el ADB local.</string>
 +    <string name="assist_adb_tools_heading">ADB y conexión local</string>
 +    <string name="assist_local_adb_setup">Configurar ADB de este teléfono</string>
@@ -6768,6 +7186,58 @@ index 0000000000000000000000000000000000000000..59e7e2056e573d76318d40a33ab9f4ac
 +    <string name="alerts_show_key">Mostrar clave de vinculación</string>
 +    <string name="alerts_hide_key">Ocultar clave de vinculación</string>
 +    <string name="assist_edit_name_optional">Editar nombre del teléfono</string>
++    <string name="assist_inventory">Dispositivos de tu cuenta</string>
++    <string name="assist_inventory_loading">Cargando dispositivos…</string>
++    <string name="assist_inventory_needs_update">Actualizá el servidor para ver también los dispositivos que controlan.</string>
++    <string name="assist_inventory_unavailable">No se pudo actualizar la lista. Volvé a intentar.</string>
++    <string name="assist_this_device">Este dispositivo</string>
++    <string name="assist_receive_not_available">La sesión actual no tiene acceso para recibir asistencia.</string>
++    <string name="assist_inventory_both">Puede dar y recibir asistencia</string>
++    <string name="assist_inventory_controller">Controlador</string>
++    <string name="assist_refresh">Actualizar dispositivos</string>
++    <string name="care_zone_list">Zonas</string>
++    <string name="care_zone_empty">Todavía no configuraste zonas.</string>
++    <string name="care_zone_summary">%1$s · %2$d m</string>
++    <string name="care_zone_add">Agregar zona</string>
++    <string name="care_zone_edit">Editar zona</string>
++    <string name="care_zone_name">Nombre</string>
++    <string name="care_zone_lat">Latitud del centro</string>
++    <string name="care_zone_lon">Longitud del centro</string>
++    <string name="care_zone_radius">Radio en metros</string>
++    <string name="care_zone_duplicate">Ya existe una zona con ese nombre.</string>
++    <string name="care_zone_limit">Podés configurar hasta 20 zonas.</string>
++    <string name="care_rule_remove">Quitar</string>
++    <string name="care_app_list">Aplicaciones seleccionadas</string>
++    <string name="care_app_pick">Elegir aplicaciones</string>
++    <plurals name="care_app_count">
++        <item quantity="one">%d aplicación seleccionada</item>
++        <item quantity="other">%d aplicaciones seleccionadas</item>
++    </plurals>
++    <string name="assist_server_oracle">Oracle · JolufaSoft</string>
++    <string name="assist_server_tailscale">Tailscale · Oracle A1 Hop</string>
++    <string name="alerts_permissions_heading">Permisos de este dispositivo</string>
++    <string name="alerts_authorize_sms">Autorizar SMS entrantes</string>
++    <string name="alerts_authorize_calls">Autorizar números de llamadas entrantes</string>
++    <string name="alerts_sms_permission_granted">Permiso de SMS entrantes concedido</string>
++    <string name="alerts_sms_permission_missing">Falta conceder el permiso de SMS entrantes</string>
++    <string name="alerts_call_permission_missing">Falta autorizar la identificación de llamadas</string>
++    <string name="alerts_call_permission_contacts">Identificación de llamadas autorizada, incluidos contactos</string>
++    <string name="alerts_call_permission_unknown_only">Identificación autorizada solo para números sin agendar</string>
++    <string name="alerts_sms_section">Reenvío automático de SMS</string>
++    <string name="alerts_call_section">Avisos de llamadas entrantes</string>
++    <string name="alerts_filter_sms">Filtrar remitentes SMS</string>
++    <string name="alerts_filter_calls">Filtrar números de llamada</string>
++    <string name="alerts_filter_all">Todos, sin filtro de número o remitente</string>
++    <string name="alerts_filter_add">Agregar filtro</string>
++    <string name="alerts_filter_invalid">Ingresá un valor válido que no esté repetido.</string>
++    <string name="alerts_filter_sender_hint">Número o nombre del remitente</string>
++    <string name="alerts_filter_number_hint">Número de teléfono</string>
++    <plurals name="alerts_filter_count">
++        <item quantity="one">%d filtro</item>
++        <item quantity="other">%d filtros</item>
++    </plurals>
++    <string name="assist_remember_session">Recordar mi sesión</string>
++    <string name="assist_sign_out_confirm">Se cerrará la sesión en este dispositivo y se detendrá su disponibilidad para recibir asistencia.</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699c463bef82d44bd5fa28efeae3e8ca0a68..2d77dc895949f5a51f03795f8d49345f315c777a 100644
@@ -7096,7 +7566,7 @@ index 967a968b82ef35ff109e1cd70bd9b25b7ace01f2..adfa81c7626a051024ef8c05de6250b4
 +    <string name="audio_codec_recording_hint">Las grabaciones incluyen sonido con AAC. Si usás otro códec, la app te pedirá reconectar con AAC al grabar.</string>
  </resources>
 diff --git a/app/src/main/res/values/release_ui_strings.xml b/app/src/main/res/values/release_ui_strings.xml
-index e1cc81551a1ff780d93cdb38ed10bd1aadd1045b..c40a054e4175d302c4338cfd2962004ce01eb32d 100644
+index e1cc81551a1ff780d93cdb38ed10bd1aadd1045b..d5d4b70d24ad97f2fe7b7f7f45c734e2f2069151 100644
 --- a/app/src/main/res/values/release_ui_strings.xml
 +++ b/app/src/main/res/values/release_ui_strings.xml
 @@ -1,59 +1,59 @@
@@ -7133,7 +7603,7 @@ index e1cc81551a1ff780d93cdb38ed10bd1aadd1045b..c40a054e4175d302c4338cfd2962004c
 +    <string name="release_setup_step_two">2. Vinculá y agregá el dispositivo</string>
 +    <string name="release_setup_step_two_help">Seleccioná el teléfono detectado e ingresá su código. La app busca el puerto de conexión y guarda el perfil cuando se autentica.</string>
 +    <string name="release_legacy_setup">En versiones anteriores de Android, conectá el dispositivo por USB a una computadora, ejecutá adb tcpip 5555 y agregá aquí su dirección. Usá este método solo en una red de confianza, porque esa conexión no está cifrada.</string>
-+    <string name="release_empty_title">Conectá otro Android</string>
++    <string name="release_empty_title">Conexión local</string>
 +    <string name="release_empty_body">Agregá un Android autorizado para ver y controlar su pantalla. Los ajustes y la calibración se guardan en cada perfil.</string>
 +    <string name="release_no_matches_title">No se encontraron dispositivos</string>
 +    <string name="release_no_matches_action">Borrar búsqueda</string>

@@ -43,6 +43,15 @@ jobs:
           path: remote-assistance/dist/unsigned/
           if-no-files-found: error
           retention-days: 7
+      - name: Preparar herramientas para firmar localmente
+        if: ${{ !inputs.release }}
+        run: tar -czf "$RUNNER_TEMP/jremote-signing-tools.tgz" -C "$ANDROID_HOME/build-tools" 36.0.0
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.release }}
+        with:
+          name: jremote-signing-tools
+          path: ${{ runner.temp }}/jremote-signing-tools.tgz
+          retention-days: 7
       - name: Compilar APK con firma permanente
         if: ${{ inputs.release }}
         env:
