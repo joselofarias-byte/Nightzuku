@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392f51edbac8bcf8e771903251cc5aca5046..7bfc9307aa2c780a15bfbd7bcb961af78a780fc8 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..a69d53c2fc03ed26e5aa0637ca2603918e6cf797 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,11 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -24,8 +24,8 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..7bfc9307aa2c780a15bfbd7bcb961af7
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 24
-+        versionName = "0.9.13-beta"
++        versionCode = 25
++        versionName = "0.9.14-beta"
 +        buildConfigField("String", "ASSIST_DEFAULT_SERVER", buildConfigString(assistDefaultServer.get()))
 +        buildConfigField("String", "ASSIST_TAILNET_SERVER", buildConfigString(assistTailnetServer.get()))
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -1335,15 +1335,17 @@ index 0000000000000000000000000000000000000000..e38666fac6f7de95bb274850e3e17cac
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..3fac6bc6f871e3eccafd99269f92d14e5bc940df
+index 0000000000000000000000000000000000000000..a0ae39a42ca9cf374f02d089d4a3cd2260d6ae9e
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,153 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.content.Context
 +import android.content.Intent
 +import com.scrcpy.remote.assist.RelayLogin
++import com.scrcpy.remote.assist.AssistedProfile
++import com.scrcpy.remote.assist.ProfilePreset
 +import com.scrcpy.remote.scrcpy.AppPackage
 +import org.json.JSONArray
 +import org.json.JSONObject
@@ -1374,6 +1376,7 @@ index 0000000000000000000000000000000000000000..3fac6bc6f871e3eccafd99269f92d14e
 +        val contains: String,
 +        val numbers: String,
 +        val mapStyle: String = "",
++        val profile: AssistedProfile? = null,
 +    )
 +
 +    fun capture(context: Context): Config {
@@ -1388,18 +1391,23 @@ index 0000000000000000000000000000000000000000..3fac6bc6f871e3eccafd99269f92d14e
 +            care.getString(CareSettings.PACKAGES, "").orEmpty(), care.getString(CareSettings.OFFLINE, "").orEmpty(),
 +            alerts.getString(RemoteAlerts.SENDERS, "").orEmpty(), alerts.getString(RemoteAlerts.CONTAINS, "").orEmpty(),
 +            alerts.getString(RemoteAlerts.NUMBERS, "").orEmpty(),
-+            care.getString(CareMapActivity.STYLE, "").orEmpty())
++            care.getString(CareMapActivity.STYLE, "").orEmpty(), AssistedProfile.read(context))
 +    }
 +
 +    fun encrypt(config: Config, password: CharArray): ByteArray {
 +        val data = JSONObject().put("servers", JSONArray(config.servers.sorted())).put("principal", config.principal)
 +            .put("backup", config.backup).put("areas", config.areas).put("interval", config.interval)
 +            .put("packages", config.packages).put("offline", config.offlineNumber).put("senders", config.senders)
-+            .put("contains", config.contains).put("numbers", config.numbers).put("map", config.mapStyle).toString().toByteArray(Charsets.UTF_8)
-+        require(data.size < MAX_BYTES - 64)
++            .put("contains", config.contains).put("numbers", config.numbers).put("map", config.mapStyle)
++        config.profile?.let {
++            data.put("profile", JSONObject().put("preset", it.preset.name).put("remote", it.remote)
++                .put("alerts", it.alerts).put("care", it.care).put("largeText", it.largeText))
++        }
++        val bytes = data.toString().toByteArray(Charsets.UTF_8)
++        require(bytes.size < MAX_BYTES - 64)
 +        val salt = ByteArray(SALT_BYTES).apply(random::nextBytes)
 +        val nonce = ByteArray(NONCE_BYTES).apply(random::nextBytes)
-+        return header + salt + nonce + cipher(Cipher.ENCRYPT_MODE, salt, nonce, password).doFinal(data)
++        return header + salt + nonce + cipher(Cipher.ENCRYPT_MODE, salt, nonce, password).doFinal(bytes)
 +    }
 +
 +    fun decrypt(stream: InputStream, password: CharArray): Config {
@@ -1414,9 +1422,15 @@ index 0000000000000000000000000000000000000000..3fac6bc6f871e3eccafd99269f92d14e
 +        val known = json.getJSONArray("servers")
 +        require(known.length() <= 100)
 +        val hosts = (0 until known.length()).map(known::getString).toSet()
++        val profile = json.optJSONObject("profile")?.let { data ->
++            val preset = ProfilePreset.entries.firstOrNull { it.name == data.getString("preset") }
++                ?: error("invalid profile")
++            AssistedProfile(preset, data.getBoolean("remote"), data.getBoolean("alerts"),
++                data.getBoolean("care"), data.getBoolean("largeText"))
++        }
 +        val config = Config(hosts, field("principal"), field("backup"), field("areas"), json.getInt("interval"),
 +            field("packages"), field("offline"), field("senders"), field("contains"), field("numbers"),
-+            json.optString("map"))
++            json.optString("map"), profile)
 +        require(config.servers.all(RelayLogin::validServer))
 +        require(config.mapStyle.isEmpty() || CareMapActivity.validStyle(config.mapStyle))
 +        require(listOf(config.principal, config.backup).all { it.isEmpty() || RelayLogin.validServer(it) })
@@ -1446,6 +1460,7 @@ index 0000000000000000000000000000000000000000..3fac6bc6f871e3eccafd99269f92d14e
 +        care.putString(CareSettings.AREAS, config.areas).putInt(CareSettings.INTERVAL, config.interval)
 +            .putString(CareSettings.PACKAGES, config.packages).putString(CareSettings.OFFLINE, config.offlineNumber).apply()
 +        context.getSharedPreferences("remote_assistance", Context.MODE_PRIVATE).edit().clear().apply()
++        config.profile?.save(context)
 +    }
 +
 +    private fun cipher(mode: Int, salt: ByteArray, nonce: ByteArray, password: CharArray): Cipher {
@@ -3205,9 +3220,62 @@ index 0000000000000000000000000000000000000000..4454ef1bce820208215097528f326e24
 +        current.second.disconnect()
 +    }
 +}
+diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..9dd18031c67a6611a928afb3d958d164f8250d8d
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt
+@@ -0,0 +1,47 @@
++package com.scrcpy.remote.assist
++
++import android.content.Context
++import androidx.annotation.StringRes
++import com.scrcpy.remote.R
++
++internal enum class ProfilePreset(
++    @StringRes val title: Int,
++    val remote: Boolean,
++    val alerts: Boolean,
++    val care: Boolean,
++    val largeText: Boolean,
++) {
++    CUSTOM(R.string.assist_profile_custom, true, true, true, false),
++    CHILD(R.string.assist_profile_child, true, false, false, true),
++    OLDER_ADULT(R.string.assist_profile_older, true, true, true, true),
++    VULNERABLE(R.string.assist_profile_vulnerable, false, false, true, true);
++
++    fun defaults() = AssistedProfile(this, remote, alerts, care, largeText)
++}
++
++internal data class AssistedProfile(
++    val preset: ProfilePreset,
++    val remote: Boolean,
++    val alerts: Boolean,
++    val care: Boolean,
++    val largeText: Boolean,
++) {
++    companion object {
++        private fun prefs(context: Context) = context.getSharedPreferences("assisted_profile", Context.MODE_PRIVATE)
++
++        fun read(context: Context): AssistedProfile {
++            val values = prefs(context)
++            val preset = ProfilePreset.entries.firstOrNull { it.name == values.getString("preset", null) }
++                ?: ProfilePreset.CUSTOM
++            return AssistedProfile(preset, values.getBoolean("remote", preset.remote),
++                values.getBoolean("alerts", preset.alerts), values.getBoolean("care", preset.care),
++                values.getBoolean("largeText", preset.largeText))
++        }
++    }
++
++    fun save(context: Context) {
++        prefs(context).edit().putString("preset", preset.name).putBoolean("remote", remote)
++            .putBoolean("alerts", alerts).putBoolean("care", care).putBoolean("largeText", largeText).apply()
++        if (!remote) AssistConsent.revoke(context)
++    }
++}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..5012be978e35a2480c6e0b20b9f91f661f4c4b43
+index 0000000000000000000000000000000000000000..6174798928315ff02342a7c9ad189b5934a9ac44
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
 @@ -0,0 +1,202 @@
@@ -3251,7 +3319,7 @@ index 0000000000000000000000000000000000000000..5012be978e35a2480c6e0b20b9f91f66
 +    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
 +        val preferences = AssistPreferences(this)
 +        val profile = preferences.profile(AssistRole.DEVICE)
-+        if (!preferences.enabled || !AssistConsent.accepted(this) || !profile.isValid() || !canNotify(this)) {
++        if (!preferences.enabled || !AssistConsent.accepted(this) || !AssistedProfile.read(this).remote || !profile.isValid() || !canNotify(this)) {
 +            stopSelf()
 +            return START_NOT_STICKY
 +        }
@@ -3370,7 +3438,7 @@ index 0000000000000000000000000000000000000000..5012be978e35a2480c6e0b20b9f91f66
 +        }
 +
 +        internal fun start(context: Context) {
-+            if (!AssistConsent.accepted(context)) return
++            if (!AssistConsent.accepted(context) || !AssistedProfile.read(context).remote) return
 +            ContextCompat.startForegroundService(context, Intent(context, AvailabilityService::class.java))
 +        }
 +
@@ -4614,10 +4682,10 @@ index 0000000000000000000000000000000000000000..a84fd3b79abe365cf2acd3513a92f714
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..86f1f58dc4fb42cb8874bcd764d2b6557028de1a
+index 0000000000000000000000000000000000000000..f4bb8205a5acf9494d49ce713c0367cf55416f3f
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,122 @@
 +package com.scrcpy.remote.ui
 +
 +import android.content.Intent
@@ -4631,6 +4699,7 @@ index 0000000000000000000000000000000000000000..86f1f58dc4fb42cb8874bcd764d2b655
 +import com.scrcpy.remote.R
 +import com.scrcpy.remote.assist.AppLock
 +import com.scrcpy.remote.assist.AssistConsent
++import com.scrcpy.remote.assist.AssistedProfile
 +import com.scrcpy.remote.assist.AssistPreferences
 +import com.scrcpy.remote.assist.AssistRole
 +import com.scrcpy.remote.assist.AvailabilityService
@@ -4666,7 +4735,9 @@ index 0000000000000000000000000000000000000000..86f1f58dc4fb42cb8874bcd764d2b655
 +        val registered = profile.isValid() && RelayLogin.validServer(
 +            com.scrcpy.remote.assist.RelaySession.server(this, AssistRole.DEVICE),
 +        )
++        val assistedProfile = AssistedProfile.read(this)
 +        val state = when {
++            !assistedProfile.remote -> R.string.assist_profile_remote_disabled
 +            !registered -> R.string.assist_home_setup_required
 +            !AssistConsent.accepted(this) -> R.string.assist_consent_required
 +            !preferences.enabled -> R.string.assist_disabled
@@ -4701,7 +4772,7 @@ index 0000000000000000000000000000000000000000..86f1f58dc4fb42cb8874bcd764d2b655
 +        val status = TextView(this).apply {
 +            setText(state)
 +            setTextColor(getColor(R.color.assist_muted))
-+            textSize = 18f
++            textSize = if (assistedProfile.largeText) 22f else 18f
 +            gravity = Gravity.CENTER
 +            setPadding(0, pad, 0, pad)
 +        }
@@ -5662,10 +5733,10 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d531076af3b0a
+index 0000000000000000000000000000000000000000..3d15bbe008b79ef7e2d7199301b6208247ae8cb5
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1504 @@
+@@ -0,0 +1,1575 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -5716,6 +5787,8 @@ index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d5310
 +import com.scrcpy.remote.R
 +import com.scrcpy.remote.assist.AppLock
 +import com.scrcpy.remote.assist.AssistConsent
++import com.scrcpy.remote.assist.AssistedProfile
++import com.scrcpy.remote.assist.ProfilePreset
 +import com.scrcpy.remote.assist.AssistPreferences
 +import com.scrcpy.remote.assist.AssistProfile
 +import com.scrcpy.remote.assist.AssistRole
@@ -5750,6 +5823,7 @@ index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d5310
 +    private lateinit var localState: TextView
 +    private lateinit var localReceive: Button
 +    private lateinit var localConsent: Button
++    private lateinit var localProfile: Button
 +    private lateinit var refreshInventoryButton: Button
 +    private var hasInventory = false
 +    private lateinit var action: Button
@@ -5835,6 +5909,8 @@ index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d5310
 +        localState = label(R.string.assist_disabled, 14f, tone = R.color.assist_muted).also(local::addView)
 +        localReceive = local.button(R.string.assist_enable, callback = ::toggleAvailability)
 +        localConsent = local.button(R.string.assist_consent_permissions, inline = true) { showAssistConsent(false) }
++        localProfile = local.button(R.string.assist_profile_title, inline = true, callback = ::showAssistedProfile)
++
 +
 +        val panel = layout.card().also { signInPanel = it }
 +        signInHeading = label(R.string.assist_sign_in, 22f, bold = true).apply {
@@ -5977,18 +6053,25 @@ index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d5310
 +
 +    private fun render() {
 +        val registered = enrolled()
++        val assistedProfile = AssistedProfile.read(this)
 +        updateAvatar()
 +        listOf(servers, avatar, userInput, passwordInput, passwordReveal, rememberSession)
 +            .forEach { it.isEnabled = !busy }
 +        inventoryPanel.visibility = if (registered) View.VISIBLE else View.GONE
 +        localState.setText(when {
 +            !enrolled(AssistRole.DEVICE) -> R.string.assist_receive_not_available
++            !assistedProfile.remote -> R.string.assist_profile_remote_disabled
 +            preferences.enabled -> AvailabilityService.status.value
 +            else -> R.string.assist_disabled
 +        })
 +        localReceive.visibility = if (enrolled(AssistRole.DEVICE)) View.VISIBLE else View.GONE
 +        localReceive.setText(if (preferences.enabled) R.string.assist_disable else R.string.assist_enable)
-+        localReceive.isEnabled = !busy
++        localReceive.isEnabled = !busy && assistedProfile.remote
++        localState.textSize = if (assistedProfile.largeText) 19f else 14f
++        localReceive.textSize = if (assistedProfile.largeText) 18f else 15f
++        localProfile.visibility = localReceive.visibility
++        localProfile.text = getString(R.string.assist_profile_current, getString(assistedProfile.preset.title))
++        localProfile.isEnabled = !busy
 +        localConsent.visibility = localReceive.visibility
 +        localConsent.isEnabled = !busy
 +        refreshInventoryButton.isEnabled = !busy
@@ -6470,6 +6553,10 @@ index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d5310
 +    }
 +
 +    private fun enableAvailability() {
++        if (!AssistedProfile.read(this).remote) {
++            message(R.string.assist_profile_remote_disabled)
++            return
++        }
 +        if (!AssistConsent.accepted(this)) {
 +            showAssistConsent(true)
 +            return
@@ -6479,6 +6566,60 @@ index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d5310
 +        } else {
 +            activate()
 +        }
++    }
++
++    private fun showAssistedProfile() {
++        val body = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(22), dp(8), dp(22), dp(8))
++        }
++        body.addView(label(R.string.assist_profile_hint, 15f))
++        val presets = ProfilePreset.entries
++        val current = AssistedProfile.read(this)
++        val picker = Spinner(this).apply {
++            adapter = ArrayAdapter(this@RemoteAssistActivity, android.R.layout.simple_spinner_item,
++                presets.map { getString(it.title) }).also {
++                it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
++            }
++            setSelection(presets.indexOf(current.preset))
++        }
++        body.addView(picker)
++        fun option(@StringRes title: Int) = CheckBox(this).apply {
++            setText(title)
++            minHeight = dp(48)
++            body.addView(this)
++        }
++        val remote = option(R.string.assist_profile_remote)
++        val alerts = option(R.string.assist_profile_alerts)
++        val care = option(R.string.assist_profile_care)
++        val larger = option(R.string.assist_profile_large)
++        fun display(profile: AssistedProfile) {
++            remote.isChecked = profile.remote
++            alerts.isChecked = profile.alerts
++            care.isChecked = profile.care
++            larger.isChecked = profile.largeText
++        }
++        display(current)
++        var shown = current.preset
++        picker.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
++            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
++                val preset = presets[position]
++                if (shown != preset) {
++                    shown = preset
++                    display(if (preset == current.preset) current else preset.defaults())
++                }
++            }
++
++            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
++        }
++        AlertDialog.Builder(this).setTitle(R.string.assist_profile_title)
++            .setView(ScrollView(this).apply { addView(body) })
++            .setNegativeButton(android.R.string.cancel, null)
++            .setPositiveButton(R.string.assist_save_account) { _, _ ->
++                AssistedProfile(presets[picker.selectedItemPosition], remote.isChecked, alerts.isChecked,
++                    care.isChecked, larger.isChecked).save(this)
++                render()
++            }.show()
 +    }
 +
 +    private fun showAssistConsent(requestActivation: Boolean) {
@@ -6542,7 +6683,7 @@ index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d5310
 +    }
 +
 +    private fun activate() {
-+        if (!AssistConsent.accepted(this)) return
++        if (!AssistedProfile.read(this).remote || !AssistConsent.accepted(this)) return
 +        if (!enrolled(AssistRole.DEVICE) || !AvailabilityService.canNotify(this)) {
 +            message(R.string.assist_notifications_required)
 +            return
@@ -6835,8 +6976,9 @@ index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d5310
 +        if (AppLock(this).mode != AppLock.Mode.OFF) popup.menu.add(0, R.string.assist_lock_now, 2, R.string.assist_lock_now)
 +        popup.menu.add(0, R.string.assist_server_settings, 5, R.string.assist_server_settings)
 +        popup.menu.add(0, R.string.assist_help, 6, R.string.assist_help)
-+        popup.menu.add(0, R.string.alerts_title, 7, R.string.alerts_title)
-+        popup.menu.add(0, R.string.care_title, 8, R.string.care_title)
++        val assistedProfile = AssistedProfile.read(this)
++        if (assistedProfile.alerts) popup.menu.add(0, R.string.alerts_title, 7, R.string.alerts_title)
++        if (assistedProfile.care) popup.menu.add(0, R.string.care_title, 8, R.string.care_title)
 +        if (enrolled(AssistRole.DEVICE)) popup.menu.add(0, R.string.assist_home_title, 9, R.string.assist_home_title)
 +        popup.menu.add(0, R.string.assist_device_tools, 10, R.string.assist_device_tools)
 +        popup.menu.add(0, R.string.assist_local_devices, 11, R.string.assist_local_devices)
@@ -7266,10 +7408,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..7ed61a146e19b6b97d4d57f36d1f993c1c487386
+index 0000000000000000000000000000000000000000..fa31ee487822a4dc573c104cad362468315a241e
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,363 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -7620,6 +7762,18 @@ index 0000000000000000000000000000000000000000..7ed61a146e19b6b97d4d57f36d1f993c
 +    <string name="assist_consent_permissions">Autorizaciones de asistencia</string>
 +    <string name="assist_consent_android">Permisos de Android</string>
 +    <string name="assist_consent_required">Falta aceptar la asistencia remota en este teléfono.</string>
++    <string name="assist_profile_title">Perfil de asistencia</string>
++    <string name="assist_profile_current">Perfil · %1$s</string>
++    <string name="assist_profile_custom">Personalizado</string>
++    <string name="assist_profile_child">Niño</string>
++    <string name="assist_profile_older">Adulto mayor</string>
++    <string name="assist_profile_vulnerable">Persona vulnerable</string>
++    <string name="assist_profile_hint">Elegí un perfil y ajustá las opciones de este teléfono. Activar asistencia sigue requiriendo la aceptación en el equipo asistido.</string>
++    <string name="assist_profile_remote">Permitir solicitar activación de asistencia remota</string>
++    <string name="assist_profile_alerts">Mostrar Avisos en el menú</string>
++    <string name="assist_profile_care">Mostrar Cuidado en el menú</string>
++    <string name="assist_profile_large">Agrandar los controles de asistencia</string>
++    <string name="assist_profile_remote_disabled">La asistencia remota está deshabilitada en este perfil.</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699c463bef82d44bd5fa28efeae3e8ca0a68..2d77dc895949f5a51f03795f8d49345f315c777a 100644

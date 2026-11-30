@@ -1,4 +1,4 @@
-# JolufaSoft Remote 0.9.13-beta
+# JolufaSoft Remote 0.9.14-beta
 
 Iniciá sesión una vez para abrir el inventario de dispositivos. Una cuenta con ambos permisos puede controlar dispositivos y activar la asistencia en el propio equipo durante la misma sesión. Oracle · JolufaSoft se selecciona en una instalación nueva y Tailscale · Oracle A1 Hop también aparece en el selector. Las direcciones predeterminadas se pueden sustituir al compilar.
 
@@ -18,6 +18,19 @@ con la llave privada de cada instalación. Los puertos internos de ADB y del rel
 Los servidores se agregan en Configuración de servidores. En Avisos entre teléfonos se configura el servidor principal y, opcionalmente, un respaldo.
 
 El respaldo **Tailscale · Oracle A1 Hop** usa la ruta privada del mismo Oracle. Un VPS independiente se añade por dominio una vez que tiene su propio relay operativo y cuentas configuradas.
+
+## Perfiles de asistencia
+
+En **Este dispositivo → Perfil** se puede elegir **Personalizado**, **Niño**, **Adulto mayor** o **Persona vulnerable** y ajustar las casillas. El perfil se guarda en el teléfono y se incluye en el respaldo cifrado de Cuidado.
+
+La casilla de asistencia controla si puede iniciarse el relay de asistencia en ese teléfono. Si se desmarca, se retira la autorización local y se detiene la asistencia. Habilitarla solamente devuelve la opción de solicitar asistencia: la aceptación se pide en el equipo asistido. Las casillas de Avisos y Cuidado controlan sus accesos en el menú; sus permisos se gestionan en sus respectivas pantallas.
+
+## Emparejamiento y cuentas por correo — diseño pendiente
+
+- El ID fijo identifica al equipo; un código aleatorio de corta duración sirve para iniciar una solicitud. El teléfono asistido presenta el controlador, la modalidad y el alcance para aprobar localmente.
+- Una sesión de un solo uso caduca. Un vínculo permanente queda asociado a la clave del controlador ya aprobado y puede revocarse. Puede requerir una contraseña adicional. El dispositivo asistido puede identificarse por su propia clave incluso si su usuario no abre una cuenta de correo.
+- Antes de habilitar altas públicas, el relay debe aplicar la autorización por equipo tanto en el inventario como en la conexión. Hay que migrar accesos cruzados existentes a permisos explícitos.
+- El correo verifica la titularidad mediante un código de un solo uso con vencimiento y límite de intentos. La autenticación de los controladores y la recuperación de la cuenta se diseñan por separado. Los respaldos remotos deben aislarse por cuenta y cifrarse; las autorizaciones de control se confirman otra vez al restaurar.
 
 ## Aceptación de asistencia remota
 
