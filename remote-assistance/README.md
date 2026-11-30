@@ -31,7 +31,7 @@ El Oracle necesita OpenSSH, Python 3 y Tailscale con HTTPS habilitado. Limita TC
 
 ## Cuentas y roles
 
-La cuenta inicial `remote-operator-01` administra las cuentas desde **Dar asistencia → Menú ⋮ → Administrar cuentas**. El acceso **Menú ⋮ → Agregar usuario** abre directamente el alta de cuentas. Puede crear operadores y cuentas para equipos asistidos, cambiar o generar sus contraseñas y desactivar o reactivar cuentas. Los operadores creados pueden dar asistencia. Los equipos asistidos se registran con su cuenta y un nombre.
+La cuenta inicial `remote-operator-01` administra las cuentas desde **Menú ⋮ → Administrar cuentas**. Desde **Menú ⋮ → Agregar usuario**, el administrador puede crear cuentas para dar asistencia, recibirla o hacer ambas cosas. También puede cambiar contraseñas y desactivar cuentas. La cuenta administradora obtiene ambos permisos al iniciar sesión con la versión actual y el relay actualizado.
 
 Al cambiar una contraseña o desactivar una cuenta se revocan sus credenciales para conexiones nuevas. Un túnel SSH ya establecido puede seguir abierto hasta que termine su conexión. Los teléfonos afectados deben volver a iniciar sesión para registrar su llave.
 
@@ -39,7 +39,7 @@ En una instalación existente, actualiza `/etc/jremote-login/relay-login.py` y r
 
 ## Nombres visibles, avatares y bloqueo local
 
-Los catálogos de cuentas y teléfonos usan un selector desplegable. El administrador puede editar el nombre visible de una cuenta o de un teléfono. Las cuentas mantienen su usuario de acceso y un nombre de teléfono elegido por el administrador se conserva al volver a registrar el mismo dispositivo con la misma cuenta.
+El inicio muestra tarjetas de dispositivos. La administración de cuentas usa un selector. El administrador puede editar el nombre visible de una cuenta o de un teléfono. Las cuentas mantienen su usuario de acceso y un nombre de teléfono elegido por el administrador se conserva al volver a registrar el mismo dispositivo con la misma cuenta.
 
 Toca el avatar junto al menú para elegir gato, robot, zorro o planeta. El avatar se guarda localmente. En **Administrar cuentas → Opciones de la cuenta → Elegir avatar** puedes asignar una imagen a cada usuario de la lista. El encabezado muestra la versión instalada.
 
@@ -49,8 +49,8 @@ En cada teléfono, **Menú ⋮ → Bloqueo de la aplicación** permite configura
 
 En la misma Wi-Fi, abrí **Dispositivos ADB → Vincular dispositivo**. En el otro Android, abrí la opción de vincular con código de la depuración inalámbrica. Elegí el equipo detectado e ingresá su código. La app descubre ambos puertos y guarda el equipo tras comprobar la conexión. **Ingresar dirección manualmente** queda disponible como alternativa.
 
-- **Recibir asistencia** usa `remote-device-01` y su contraseña. Al iniciar sesión, habilitá la disponibilidad. Se mantiene mientras el servidor elegido y el ADB local autorizado estén disponibles. Configura ADB en el propio teléfono asistido desde **Configurar ADB de este teléfono**. La notificación indica cuando el teléfono está disponible. Para desactivar la asistencia, abre la aplicación y usa **Desactivar asistencia**.
-- **Dar asistencia** usa `remote-operator-01` y su contraseña. Pulsa **Teléfonos** y elige el equipo. Acepta una vez en el equipo asistido la autorización ADB del cliente si Android la pide. Los teléfonos registrados aparecen en la lista aunque estén apagados o la disponibilidad esté desactivada.
+- **Recibir asistencia.** Configurá ADB una vez en el propio equipo y activá **Recibir asistencia** desde la tarjeta **Este dispositivo**. La notificación indica la disponibilidad. Podés detenerla desde esa misma tarjeta.
+- **Dar asistencia.** Abrí la tarjeta de un equipo habilitado para recibir y pulsá **Conectar**. Si Android pide autorización ADB, aceptala en el equipo asistido. Los controladores sin permiso para recibir aparecen como informativos, y el catálogo conserva el último estado conocido de los teléfonos asistidos.
 
 La ayuda breve sobre el uso y los servidores se abre desde **Menú ⋮ → Ayuda**.
 
