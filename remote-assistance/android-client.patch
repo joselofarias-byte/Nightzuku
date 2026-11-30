@@ -330,13 +330,14 @@ index a29ada3065edbdb4b1228a40f56dfba8a1623d1f..fa12f814269298db98883aa0ca717253
  }
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AccountAlerts.kt b/app/src/main/java/com/scrcpy/remote/alerts/AccountAlerts.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa6ee6f48085981d589defa54a3d79f8f9b85b78
+index 0000000000000000000000000000000000000000..a87bef4f51987283f68f1a8844961d908673e864
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AccountAlerts.kt
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,49 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.content.Context
++import com.scrcpy.remote.assist.AssistedProfile
 +import com.scrcpy.remote.assist.AssistPreferences
 +import com.scrcpy.remote.assist.AssistRole
 +import com.scrcpy.remote.assist.RelayLogin
@@ -365,8 +366,9 @@ index 0000000000000000000000000000000000000000..fa6ee6f48085981d589defa54a3d79f8
 +        return null
 +    }
 +
-+    fun active(context: Context): Session? = session(context)?.takeIf {
-+        RemoteAlerts.prefs(context).getString(OWNER, "") == it.owner
++    fun active(context: Context): Session? {
++        if (!AssistedProfile.read(context).alerts) return null
++        return session(context)?.takeIf { RemoteAlerts.prefs(context).getString(OWNER, "") == it.owner }
 +    }
 +
 +    @Volatile private var cached: Pair<Session, String>? = null
@@ -383,10 +385,10 @@ index 0000000000000000000000000000000000000000..fa6ee6f48085981d589defa54a3d79f8
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..61ef1c86dd79c42331fe9a35ccd9bd1559e01959
+index 0000000000000000000000000000000000000000..54224431aef10d4a4308d4b3067ec848ec79d950
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,179 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -396,6 +398,7 @@ index 0000000000000000000000000000000000000000..61ef1c86dd79c42331fe9a35ccd9bd15
 +import android.app.PendingIntent
 +import android.app.Service
 +import android.content.Context
++import com.scrcpy.remote.assist.AssistedProfile
 +import android.content.Intent
 +import android.content.pm.ServiceInfo
 +import android.content.pm.PackageManager
@@ -540,9 +543,12 @@ index 0000000000000000000000000000000000000000..61ef1c86dd79c42331fe9a35ccd9bd15
 +            val owner = settings.getString(AccountAlerts.OWNER, "").orEmpty()
 +            val manual = RemoteAlerts.validKey(settings.getString(RemoteAlerts.KEY, "").orEmpty()) &&
 +                RemoteAlerts.servers(context).isNotEmpty()
-+            val legacy = manual && (settings.getBoolean(RemoteAlerts.COMMANDS, false) ||
-+                settings.getBoolean(RemoteAlerts.RECEIVE, false) ||
-+                owner.isEmpty() && listOf(RemoteAlerts.SMS, RemoteAlerts.CALL).any { settings.getBoolean(it, false) })
++            val profile = AssistedProfile.read(context)
++            val legacyCommands = profile.care && settings.getBoolean(RemoteAlerts.COMMANDS, false)
++            val legacyReceive = (profile.alerts || profile.care) && settings.getBoolean(RemoteAlerts.RECEIVE, false)
++            val legacySend = profile.alerts && owner.isEmpty() &&
++                listOf(RemoteAlerts.SMS, RemoteAlerts.CALL).any { settings.getBoolean(it, false) }
++            val legacy = manual && (legacyCommands || legacyReceive || legacySend)
 +            val account = AccountAlerts.active(context) != null && listOf(RemoteAlerts.RECEIVE, RemoteAlerts.SMS,
 +                RemoteAlerts.CALL, RemoteAlerts.SENT_SMS, RemoteAlerts.OUTGOING_CALL).any { settings.getBoolean(it, false) }
 +            return RemoteAlerts.permissions(context) && (legacy || account)
@@ -550,7 +556,9 @@ index 0000000000000000000000000000000000000000..61ef1c86dd79c42331fe9a35ccd9bd15
 +
 +        private fun polling(context: Context): Boolean {
 +            val settings = RemoteAlerts.prefs(context)
-+            return settings.getBoolean(RemoteAlerts.RECEIVE, false) || settings.getBoolean(RemoteAlerts.COMMANDS, false)
++            val profile = AssistedProfile.read(context)
++            return (profile.alerts || profile.care) && settings.getBoolean(RemoteAlerts.RECEIVE, false) ||
++                profile.care && settings.getBoolean(RemoteAlerts.COMMANDS, false)
 +        }
 +
 +        internal fun update(context: Context) {
@@ -648,10 +656,10 @@ index 0000000000000000000000000000000000000000..e3e25595423c68d66cfe8899ca00e4f5
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..46ebe01768c03ceff2f5973aca5c0fe1c20a6535
+index 0000000000000000000000000000000000000000..682e68d87edc3313bbc4f0161731a3d70a37fc7a
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,295 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -676,6 +684,7 @@ index 0000000000000000000000000000000000000000..46ebe01768c03ceff2f5973aca5c0fe1
 +import androidx.core.view.WindowInsetsCompat
 +import androidx.core.view.updatePadding
 +import com.scrcpy.remote.R
++import com.scrcpy.remote.assist.AssistedProfile
 +import com.scrcpy.remote.assist.RelayLogin
 +import com.scrcpy.remote.ui.LockProtectedActivity
 +import com.scrcpy.remote.ui.styleAssistAction
@@ -739,6 +748,10 @@ index 0000000000000000000000000000000000000000..46ebe01768c03ceff2f5973aca5c0fe1
 +
 +    override fun onCreate(savedInstanceState: Bundle?) {
 +        super.onCreate(savedInstanceState)
++        if (!AssistedProfile.read(this).alerts) {
++            finish()
++            return
++        }
 +        val pad = (20 * resources.displayMetrics.density).toInt()
 +        val form = LinearLayout(this).apply {
 +            orientation = LinearLayout.VERTICAL
@@ -1016,10 +1029,10 @@ index 0000000000000000000000000000000000000000..cf5c51306f004a0a5118a496f2ac3c01
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..e38666fac6f7de95bb274850e3e17cac12f71973
+index 0000000000000000000000000000000000000000..bb4c9e1656b66e198b9a4150515baf22ee60d993
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
-@@ -0,0 +1,313 @@
+@@ -0,0 +1,318 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -1043,6 +1056,7 @@ index 0000000000000000000000000000000000000000..e38666fac6f7de95bb274850e3e17cac
 +import androidx.core.view.WindowInsetsCompat
 +import androidx.core.view.updatePadding
 +import com.scrcpy.remote.R
++import com.scrcpy.remote.assist.AssistedProfile
 +import com.scrcpy.remote.scrcpy.AppPackage
 +import com.scrcpy.remote.ui.styleAssistAction
 +import com.scrcpy.remote.ui.LockProtectedActivity
@@ -1071,6 +1085,10 @@ index 0000000000000000000000000000000000000000..e38666fac6f7de95bb274850e3e17cac
 +
 +    override fun onCreate(savedInstanceState: Bundle?) {
 +        super.onCreate(savedInstanceState)
++        if (!AssistedProfile.read(this).care) {
++            finish()
++            return
++        }
 +        val pad = (20 * resources.displayMetrics.density).toInt()
 +        val form = LinearLayout(this).apply {
 +            orientation = LinearLayout.VERTICAL
@@ -1126,7 +1144,7 @@ index 0000000000000000000000000000000000000000..e38666fac6f7de95bb274850e3e17cac
 +        label(R.string.care_title)
 +        label(R.string.care_pairing_hint)
 +        position = label(R.string.care_position_unknown)
-+        showPosition()
++        if (::position.isInitialized) showPosition()
 +        button(R.string.care_refresh_position, ::showPosition)
 +        button(R.string.care_map_open) { startActivity(Intent(this, CareMapActivity::class.java)) }
 +        button(R.string.care_map_provider) { chooseMapProvider() }
@@ -1233,7 +1251,7 @@ index 0000000000000000000000000000000000000000..e38666fac6f7de95bb274850e3e17cac
 +
 +    override fun onResume() {
 +        super.onResume()
-+        showPosition()
++        if (::position.isInitialized) showPosition()
 +    }
 +
 +    override fun onStop() {
@@ -2202,10 +2220,10 @@ index 0000000000000000000000000000000000000000..afb2217c2f6165c8585fde13765fed5c
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..c668a2a0b959197beba3a5b78a25e90280c4c6dd
+index 0000000000000000000000000000000000000000..1cf87eca64f269539ab168e06750a2695c6b139e
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,189 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -2230,6 +2248,7 @@ index 0000000000000000000000000000000000000000..c668a2a0b959197beba3a5b78a25e902
 +import android.telephony.SmsManager
 +import androidx.core.app.ServiceCompat
 +import com.scrcpy.remote.R
++import com.scrcpy.remote.assist.AssistedProfile
 +import kotlinx.coroutines.CoroutineScope
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.Job
@@ -2253,7 +2272,7 @@ index 0000000000000000000000000000000000000000..c668a2a0b959197beba3a5b78a25e902
 +    override fun onBind(intent: Intent?): IBinder? = null
 +
 +    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-+        if (intent?.action == STOP) {
++        if (intent?.action == STOP || !AssistedProfile.read(this).care) {
 +            settings.edit().putBoolean(CareSettings.RUNNING, false).apply()
 +            stopSelf()
 +            return START_NOT_STICKY
@@ -2297,6 +2316,7 @@ index 0000000000000000000000000000000000000000..c668a2a0b959197beba3a5b78a25e902
 +    override fun onProviderDisabled(provider: String) = Unit
 +
 +    override fun onLocationChanged(location: Location) {
++        if (!AssistedProfile.read(this).care) return
 +        val elapsed = location.elapsedRealtimeNanos / 1_000_000L
 +        if (!location.hasAccuracy() || location.accuracy <= 0f || elapsed <= lastFix ||
 +            SystemClock.elapsedRealtime() - elapsed !in 0L..45_000L) return
@@ -2363,7 +2383,7 @@ index 0000000000000000000000000000000000000000..c668a2a0b959197beba3a5b78a25e902
 +                if (online) { missingSince = null; episodeAnnounced = false }
 +                else if (missingSince == null) missingSince = monotonic
 +                else if (!episodeAnnounced && monotonic - missingSince >= 120_000L && now - lastSms >= 900_000L &&
-+                    checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
++                    AssistedProfile.read(this).care && checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
 +                    episodeAnnounced = true
 +                    lastSms = now
 +                    settings.edit().putLong("last_offline_sms", now).apply()
@@ -2384,7 +2404,8 @@ index 0000000000000000000000000000000000000000..c668a2a0b959197beba3a5b78a25e902
 +
 +    companion object {
 +        internal fun resumeIfConfigured(context: android.content.Context) {
-+            if (!CareSettings.prefs(context).getBoolean(CareSettings.RUNNING, false) || !RemoteAlerts.permissions(context)) return
++            if (!AssistedProfile.read(context).care || !CareSettings.prefs(context).getBoolean(CareSettings.RUNNING, false) ||
++                !RemoteAlerts.permissions(context)) return
 +            runCatching { androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, CareService::class.java)) }
 +        }
 +
@@ -2603,16 +2624,17 @@ index 0000000000000000000000000000000000000000..281f0f6c56cdef9c2a064010f6350755
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..6567171b0162cc9bdd29b03cec65adc424029283
+index 0000000000000000000000000000000000000000..65df61a37d405e6e74255367720440a142b55db0
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,265 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.app.Notification
 +import android.app.NotificationChannel
 +import android.app.NotificationManager
 +import android.content.Context
++import com.scrcpy.remote.assist.AssistedProfile
 +import android.os.Build
 +import android.telephony.PhoneNumberUtils
 +import android.util.Base64
@@ -2692,12 +2714,15 @@ index 0000000000000000000000000000000000000000..6567171b0162cc9bdd29b03cec65adc4
 +        publishEvent(context.applicationContext, event)
 +    }
 +
++    internal val phoneEvents = setOf(SMS, CALL, SENT_SMS, OUTGOING_CALL)
++
 +    private fun publishEvent(app: Context, event: JSONObject) {
++        if (!AssistedProfile.read(app).care) return
 +        val key = prefs(app).getString(KEY, "").orEmpty()
 +        val hosts = servers(app)
 +        if (!validKey(key) || hosts.isEmpty()) return
 +        io.launch {
-+            if (prefs(app).getString(KEY, "") == key && servers(app) == hosts) {
++            if (AssistedProfile.read(app).care && prefs(app).getString(KEY, "") == key && servers(app) == hosts) {
 +                runCatching { publish(key, hosts, event) }
 +            }
 +        }
@@ -2742,7 +2767,7 @@ index 0000000000000000000000000000000000000000..6567171b0162cc9bdd29b03cec65adc4
 +
 +    private fun send(context: Context, type: String, sender: String, body: String) {
 +        val settings = prefs(context)
-+        if (!permissions(context) || !settings.getBoolean(type, false)) return
++        if (!AssistedProfile.read(context).alerts || !permissions(context) || !settings.getBoolean(type, false)) return
 +        val filter = when (type) {
 +            SMS -> SENDERS
 +            CALL -> NUMBERS
@@ -2767,7 +2792,9 @@ index 0000000000000000000000000000000000000000..6567171b0162cc9bdd29b03cec65adc4
 +            if (AccountAlerts.active(context) == account && settings.getBoolean(type, false)) {
 +                publish(key, listOf(account.host), event, account.token)
 +            }
-+        } else publish(key, servers(context), event)
++        } else if (AssistedProfile.read(context).alerts && settings.getBoolean(type, false)) {
++            publish(key, servers(context), event)
++        }
 +    }
 +
 +    private fun publish(key: String, hosts: List<String>, event: JSONObject, token: String = "") {
@@ -2811,8 +2838,10 @@ index 0000000000000000000000000000000000000000..6567171b0162cc9bdd29b03cec65adc4
 +            if (account != null && AccountAlerts.active(context) != account) return
 +            val age = System.currentTimeMillis() - event.optLong("time")
 +            val type = event.optString("type")
++            val profile = AssistedProfile.read(context)
++            if (type in phoneEvents && !profile.alerts || type !in phoneEvents && !profile.care) continue
 +            if (account != null) {
-+                if (type in listOf(SMS, CALL, SENT_SMS, OUTGOING_CALL) &&
++                if (type in phoneEvents &&
 +                    event.optString("requester") != CareSettings.localId(context) &&
 +                    age in -30_000L..180_000L && settings.getBoolean(RECEIVE, false)) {
 +                    notify(context, id, event, age > 30_000L)
@@ -3222,15 +3251,20 @@ index 0000000000000000000000000000000000000000..4454ef1bce820208215097528f326e24
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..9dd18031c67a6611a928afb3d958d164f8250d8d
+index 0000000000000000000000000000000000000000..26d97adaf0c21d78f02770d1d3019bdd3c3d21f7
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,68 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
++import android.content.Intent
 +import androidx.annotation.StringRes
 +import com.scrcpy.remote.R
++import com.scrcpy.remote.alerts.AlertDeliveryService
++import com.scrcpy.remote.alerts.CareService
++import com.scrcpy.remote.alerts.CareSettings
++import com.scrcpy.remote.alerts.RemoteAlerts
 +
 +internal enum class ProfilePreset(
 +    @StringRes val title: Int,
@@ -3271,6 +3305,22 @@ index 0000000000000000000000000000000000000000..9dd18031c67a6611a928afb3d958d164
 +        prefs(context).edit().putString("preset", preset.name).putBoolean("remote", remote)
 +            .putBoolean("alerts", alerts).putBoolean("care", care).putBoolean("largeText", largeText).apply()
 +        if (!remote) AssistConsent.revoke(context)
++        if (!care) {
++            CareSettings.prefs(context).edit().putBoolean(CareSettings.RUNNING, false).apply()
++            context.stopService(Intent(context, CareService::class.java))
++        }
++        if (!alerts || !care) {
++            val settings = RemoteAlerts.prefs(context).edit()
++            if (!alerts) {
++                for (event in RemoteAlerts.phoneEvents) settings.putBoolean(event, false)
++            }
++            if (!care) settings.putBoolean(RemoteAlerts.COMMANDS, false)
++            if (!alerts && !care) settings.putBoolean(RemoteAlerts.RECEIVE, false)
++            settings.apply()
++            if (!AlertDeliveryService.enabled(context)) {
++                context.stopService(Intent(context, AlertDeliveryService::class.java))
++            }
++        }
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
@@ -5733,10 +5783,10 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..3d15bbe008b79ef7e2d7199301b6208247ae8cb5
+index 0000000000000000000000000000000000000000..11776b910c8356bda539d80e15e630c07baca490
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1575 @@
+@@ -0,0 +1,1589 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -6593,6 +6643,19 @@ index 0000000000000000000000000000000000000000..3d15bbe008b79ef7e2d7199301b62082
 +        val alerts = option(R.string.assist_profile_alerts)
 +        val care = option(R.string.assist_profile_care)
 +        val larger = option(R.string.assist_profile_large)
++        fun selectPermissions(allowed: Boolean) {
++            remote.isChecked = allowed
++            alerts.isChecked = allowed
++            care.isChecked = allowed
++        }
++        val actions = LinearLayout(this).apply {
++            orientation = LinearLayout.HORIZONTAL
++            gravity = Gravity.END
++        }
++        actions.button(R.string.assist_profile_deny_all, inline = true) { selectPermissions(false) }
++        actions.button(R.string.assist_profile_allow_all, inline = true) { selectPermissions(true) }
++        body.addView(actions)
++        body.addView(label(R.string.assist_profile_bulk_hint, 14f))
 +        fun display(profile: AssistedProfile) {
 +            remote.isChecked = profile.remote
 +            alerts.isChecked = profile.alerts
@@ -6641,10 +6704,11 @@ index 0000000000000000000000000000000000000000..3d15bbe008b79ef7e2d7199301b62082
 +            .setView(ScrollView(this).apply { addView(body) })
 +            .setNegativeButton(if (requestActivation) R.string.assist_consent_decline else R.string.close, null)
 +        if (!requestActivation) {
-+            body.button(R.string.alerts_title, inline = true) {
++            val profile = AssistedProfile.read(this)
++            if (profile.alerts) body.button(R.string.alerts_title, inline = true) {
 +                startActivity(Intent(this, com.scrcpy.remote.alerts.AlertSettingsActivity::class.java))
 +            }
-+            body.button(R.string.care_title, inline = true) {
++            if (profile.care) body.button(R.string.care_title, inline = true) {
 +                startActivity(Intent(this, com.scrcpy.remote.alerts.CareActivity::class.java))
 +            }
 +            body.button(R.string.assist_consent_android, inline = true) {
@@ -7408,10 +7472,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa31ee487822a4dc573c104cad362468315a241e
+index 0000000000000000000000000000000000000000..7c22bfc68c5ed5671467fa2f83b71235bd6fdf63
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,366 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -7770,8 +7834,11 @@ index 0000000000000000000000000000000000000000..fa31ee487822a4dc573c104cad362468
 +    <string name="assist_profile_vulnerable">Persona vulnerable</string>
 +    <string name="assist_profile_hint">Elegí un perfil y ajustá las opciones de este teléfono. Activar asistencia sigue requiriendo la aceptación en el equipo asistido.</string>
 +    <string name="assist_profile_remote">Permitir solicitar activación de asistencia remota</string>
-+    <string name="assist_profile_alerts">Mostrar Avisos en el menú</string>
-+    <string name="assist_profile_care">Mostrar Cuidado en el menú</string>
++    <string name="assist_profile_alerts">Permitir Avisos</string>
++    <string name="assist_profile_care">Permitir Cuidado y localización</string>
++    <string name="assist_profile_deny_all">Negar todo</string>
++    <string name="assist_profile_allow_all">Autorizar todo</string>
++    <string name="assist_profile_bulk_hint">Guardá para aplicar los permisos seleccionados.</string>
 +    <string name="assist_profile_large">Agrandar los controles de asistencia</string>
 +    <string name="assist_profile_remote_disabled">La asistencia remota está deshabilitada en este perfil.</string>
 +</resources>

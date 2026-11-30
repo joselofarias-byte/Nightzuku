@@ -23,7 +23,7 @@ El respaldo **Tailscale · Oracle A1 Hop** usa la ruta privada del mismo Oracle.
 
 En **Este dispositivo → Perfil** se puede elegir **Personalizado**, **Niño**, **Adulto mayor** o **Persona vulnerable** y ajustar las casillas. El perfil se guarda en el teléfono y se incluye en el respaldo cifrado de Cuidado.
 
-La casilla de asistencia controla si puede iniciarse el relay de asistencia en ese teléfono. Si se desmarca, se retira la autorización local y se detiene la asistencia. Habilitarla solamente devuelve la opción de solicitar asistencia: la aceptación se pide en el equipo asistido. Las casillas de Avisos y Cuidado controlan sus accesos en el menú; sus permisos se gestionan en sus respectivas pantallas.
+**Negar todo** desmarca asistencia remota, Avisos y Cuidado. Al guardar, se retira la autorización de asistencia, se detienen los servicios correspondientes y se pausa el seguimiento. **Autorizar todo** marca las tres casillas y vuelve a dejar esas funciones disponibles para configurar. El tamaño de los controles se ajusta aparte. La aceptación de asistencia y los permisos de Android se conceden en el mismo teléfono.
 
 ## Emparejamiento y cuentas por correo — diseño pendiente
 

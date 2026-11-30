@@ -207,6 +207,30 @@ tap("Persona vulnerable")
 tap("Guardar")
 seek("La asistencia remota está deshabilitada en este perfil")
 assert wait_for("Activar asistencia permanente", exact=True).get("enabled") == "false"
+seek("Perfil · Persona vulnerable")
+tap("Perfil · Persona vulnerable")
+permissions = (
+    "Permitir solicitar activación de asistencia remota",
+    "Permitir Avisos",
+    "Permitir Cuidado y localización",
+)
+text_size = "Agrandar los controles de asistencia"
+tap("Autorizar todo")
+for permission in permissions:
+    assert wait_for(permission, exact=True).get("checked") == "true"
+tap("Negar todo")
+for permission in permissions:
+    assert wait_for(permission, exact=True).get("checked") == "false"
+assert wait_for(text_size, exact=True).get("checked") == "true"
+shot("26-permisos-del-perfil", "Negar todo")
+tap("Guardar")
+open_home()
+seek("Perfil · Persona vulnerable")
+tap("Perfil · Persona vulnerable")
+for permission in permissions:
+    assert wait_for(permission, exact=True).get("checked") == "false"
+adb("shell", "input", "keyevent", "4")
+open_home()
 tap("Menú")
 tap("Cerrar sesión")
 shot("17-cerrar-sesion", "Se cerrará la sesión en este dispositivo")
