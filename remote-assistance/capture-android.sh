@@ -158,6 +158,16 @@ for permission in permissions:
 assert wait_for(text_size, exact=True).get("checked") == "true"
 shot("26-permisos-del-perfil", "Negar todo")
 tap("Guardar")
+wait_for("La asistencia remota está deshabilitada en este perfil")
+# A force-stop interrupts queued SharedPreferences writes. Wait for the saved flags on disk.
+for _ in range(8):
+    profile = ET.fromstring(adb("shell", "cat", prefs + "/assisted_profile.xml"))
+    saved = {node.get("name"): node.get("value") for node in profile.findall("boolean")}
+    if all(saved.get(key) == "false" for key in ("remote", "alerts", "care")):
+        break
+    time.sleep(.35)
+else:
+    raise RuntimeError("El perfil no guardó la denegación de las tres opciones.")
 open_home()
 seek("Perfil · Persona vulnerable")
 tap("Perfil · Persona vulnerable")
