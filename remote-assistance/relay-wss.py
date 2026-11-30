@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import sys
+import time
 from collections import Counter
 from http import HTTPStatus
 from pathlib import Path
@@ -35,11 +36,26 @@ def authenticated(headers):
         return None
     accounts = state.get("accounts", {})
     records = state["operators"] if role == "operator" else state["devices"]
-    for rec in records.values():
-        if (hmac.compare_digest(digest, rec.get("token", ""))
-                and rec.get("authorized", True) and rec.get("port")
-                and accounts.get(rec["account"], {}).get("enabled")):
-            return digest
+    for identity, rec in records.items():
+        if (not hmac.compare_digest(digest, rec.get("token", "")) or not rec.get("authorized", True)
+                or not rec.get("port") or not accounts.get(rec["account"], {}).get("enabled")):
+            continue
+        if role == "operator":
+            target = next(((key, value) for key, value in state["devices"].items()
+                           if value["port"] == rec["port"]), None)
+            if target is None:
+                return None
+            device_id, device = target
+            if not device.get("authorized", True) or not accounts.get(device["account"], {}).get("enabled"):
+                return None
+            same_account = rec["account"] == device["account"]
+            legacy_admin = rec["account"] == "remote-operator-01" and device["account"] == "remote-device-01"
+            grant = state.get("pairLinks", {}).get(device_id, {}).get(identity)
+            linked = (grant and grant["account"] == rec["account"]
+                      and (grant["expires"] == 0 or grant["expires"] > int(time.time())))
+            if not (same_account or legacy_admin or linked):
+                return None
+        return digest, rec["port"], rec.get("connection")
     return None
 
 

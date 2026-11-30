@@ -10,6 +10,9 @@ import secrets
 import struct
 import time
 import threading
+import smtplib
+import ssl
+from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -18,6 +21,18 @@ DEVICE = "remote-device-01"
 BOTH = "both"
 USER_NAME = re.compile(r"[a-z][a-z0-9_.-]{2,31}")
 PASSWORD_ROUNDS = 600_000
+EMAIL = re.compile(r"[a-z0-9][a-z0-9.!#$%&'*+/=?^_`{|}~-]{0,63}@[a-z0-9](?:[a-z0-9.-]{0,249}[a-z0-9])?\.[a-z]{2,63}")
+CODE = re.compile(r"[A-Z2-9]{10}")
+GUEST = "paired-guest"
+
+
+def token_hash(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def password_hash(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), PASSWORD_ROUNDS).hex()
+
 
 
 def display_name(value):
@@ -61,6 +76,11 @@ class Relay:
         for role, collection in ((DEVICE, "devices"), (OPERATOR, "operators")):
             for record in self.state[collection].values():
                 record.setdefault("account", role)
+        self.accounts.setdefault(GUEST, {"role": DEVICE, "name": "Dispositivo vinculado", "enabled": True})
+        self.links = self.state.setdefault("pairLinks", {})
+        self.challenges = {}
+        self.pairings = {}
+        self.limits = {}
         self.failures = {}
         self.alerts = {}
         self.presence_path = directory / "presence.json"
@@ -69,6 +89,12 @@ class Relay:
         self.commit()
 
     def commit(self):
+        devices = self.state["devices"]
+        by_port = {device["port"]: identity for identity, device in devices.items()}
+        for identity, operator in self.state["operators"].items():
+            target = by_port.get(operator.get("port"))
+            if target is not None and not self.can_connect(identity, operator, target):
+                operator.pop("port", None)
         atomic(self.path, json.dumps(self.state, ensure_ascii=False))
         devices = self.state["devices"]
         for role, records, rule in (
@@ -76,33 +102,58 @@ class Relay:
             (OPERATOR, (rec for rec in self.state["operators"].values() if rec.get("port")), 'permitopen'),
         ):
             atomic(self.directory / role, "".join(
-                f'restrict,port-forwarding,{rule}="127.0.0.1:{rec["port"]}" {rec["key"]}\n'
+                f'{self.ssh_restrictions(rec)}restrict,port-forwarding,{rule}="127.0.0.1:{rec["port"]}" {rec["key"]}\n'
                 for rec in records if rec.get("authorized", True)
                 and self.accounts.get(rec["account"], {}).get("enabled")
             ))
 
+    @staticmethod
+    def ssh_restrictions(record):
+        return 'from="127.0.0.1",' if record.get("wssOnly") or record["account"] == GUEST else ''
+
     def settings(self, port):
         return {**self.config["ssh"], "relayPort": port}
 
-    def list_devices(self):
+    def grant(self, operator_id, operator, device_id):
+        grant = self.links.get(device_id, {}).get(operator_id)
+        if (grant and grant["account"] == operator["account"]
+                and (grant["expires"] == 0 or grant["expires"] > int(time.time()))):
+            return grant
+        return None
+
+    def can_connect(self, identity, operator, target):
+        device = self.state["devices"].get(target)
+        return bool(device and device.get("authorized", True)
+                    and self.accounts.get(device["account"], {}).get("enabled")
+                    and (device["account"] == operator["account"]
+                         or self.grant(identity, operator, target)
+                         or (operator["account"] == OPERATOR and device["account"] == DEVICE)))
+
+    def list_devices(self, username, operator_id=None):
+        operator = self.state["operators"].get(operator_id)
         return [
-            {"id": key, "name": rec.get("displayName", rec["name"]), **self.device_status(key)}
+            {"id": key, "name": rec.get("displayName", rec["name"]), **self.device_status(key),
+             "paired": bool(operator and self.grant(operator_id, operator, key)),
+             "accessPassword": bool(operator and (self.grant(operator_id, operator, key) or {}).get("password"))}
             for key, rec in self.state["devices"].items()
             if rec.get("authorized", True) and self.accounts.get(rec["account"], {}).get("enabled")
+            and (self.can_connect(operator_id, operator, key) if operator else
+                 rec["account"] == username and username != GUEST)
         ]
 
     def inventory(self, username, operator_id=None, device_id=None):
         operators = self.state["operators"]
-        devices = self.list_devices()
+        devices = self.list_devices(username, operator_id)
         if operator_id:
             device_id = operators[operator_id].get("deviceId")
-        else:
-            devices = [row for row in devices if self.state["devices"][row["id"]]["account"] == username]
+        if username == GUEST and device_id in self.state["devices"]:
+            local = self.state["devices"][device_id]
+            devices = [{"id": device_id, "name": local["name"], **self.device_status(device_id)}]
         rows = {row["id"]: {**row, "canReceive": True, "canControl": False,
                             "thisDevice": row["id"] == device_id} for row in devices}
         for identity, record in operators.items():
             account = record["account"]
-            if not self.accounts.get(account, {}).get("enabled") or username not in (OPERATOR, account):
+            if not self.accounts.get(account, {}).get("enabled") or username != account:
                 continue
             linked = record.get("deviceId")
             if linked in rows and self.state["devices"][linked]["account"] == account:
@@ -172,7 +223,7 @@ class Relay:
         if not isinstance(password, str) or not 1 <= len(password) <= 256:
             return 401, {}
         entry = self.accounts.get(username)
-        if entry is None or not entry["enabled"]:
+        if entry is None or not entry["enabled"] or "digest" not in entry:
             return 401, {}
         if time.monotonic() < self.failures.get(username, 0):
             return 429, {}
@@ -182,6 +233,9 @@ class Relay:
         if not hmac.compare_digest(digest, bytes.fromhex(entry["digest"])):
             self.failures[username] = time.monotonic() + 1
             return 401, {}
+        return self.enroll(username, entry, data)
+
+    def enroll(self, username, entry, data):
         assigned = entry["role"]
         unified = "publicKeys" in data
         # Preserve the single-role response expected by older clients.
@@ -206,6 +260,8 @@ class Relay:
             key, identity = keys[DEVICE]
             devices = self.state["devices"]
             if identity in devices:
+                if devices[identity]["account"] != username:
+                    return 409, {}
                 port = devices[identity]["port"]
             else:
                 occupied = {r["port"] for r in devices.values()}
@@ -217,7 +273,10 @@ class Relay:
             operator_name = display_name(data.get("name") or entry.get("name", username))
             _, identity = keys[OPERATOR]
             operators = self.state["operators"]
-            if identity not in operators and len(operators) >= 50:
+            previous = operators.get(identity)
+            if previous and previous["account"] != username:
+                return 409, {}
+            if identity not in operators and len(operators) >= 500:
                 return 409, {}
 
         grants = {}
@@ -249,11 +308,148 @@ class Relay:
             if device_data is not None:
                 self.state["operators"][identity]["deviceId"] = device_data[1]
             grants[OPERATOR] = {
-                "token": token, "admin": username == OPERATOR, "devices": self.list_devices(),
+                "token": token, "admin": username == OPERATOR, "devices": self.list_devices(username, identity),
                 "items": self.inventory(username, operator_id=identity),
             }
         self.commit()
         return 200, {"permissions": grants} if unified else grants[roles[0]]
+
+    def rate(self, key, interval, max_keys=4096):
+        now = time.monotonic()
+        self.limits = {key: until for key, until in self.limits.items() if until > now}
+        if key in self.limits or len(self.limits) >= max_keys:
+            return False
+        self.limits[key] = now + interval
+        return True
+
+    def prepare_email(self, data, address):
+        email = data.get("email", "").strip().lower()
+        if len(email) > 254 or not EMAIL.fullmatch(email):
+            return 400, {}, None
+        if not os.environ.get("JREMOTE_SMTP_HOST") or not os.environ.get("JREMOTE_SMTP_FROM"):
+            return 503, {}, None
+        now = int(time.time())
+        self.challenges = {key: item for key, item in self.challenges.items() if item["until"] > now}
+        if (len(self.challenges) >= 500 or not self.rate(("email-ip", address), 12)
+                or not self.rate(("email", email), 60)):
+            return 429, {}, None
+        identity = secrets.token_urlsafe(24)
+        code = f"{secrets.randbelow(100_000_000):08d}"
+        self.challenges[identity] = {"email": email, "hash": token_hash(identity + code),
+                                     "until": now + 600, "tries": 0}
+        return 200, {"challenge": identity}, (email, code)
+
+    def email_verify(self, data):
+        challenge = data.get("challenge", "")
+        code = data.get("code", "")
+        if not isinstance(challenge, str) or not isinstance(code, str) or not re.fullmatch(r"[0-9]{8}", code):
+            return 400, {}
+        record = self.challenges.get(challenge)
+        if not record or record["until"] < time.time() or record["tries"] >= 5:
+            return 403, {}
+        record["tries"] += 1
+        if not hmac.compare_digest(record["hash"], token_hash(challenge + code)):
+            return 403, {}
+        self.challenges.pop(challenge)
+        user = "mail-" + token_hash(record["email"])[:26]
+        if user not in self.accounts and len(self.accounts) >= 1500:
+            return 409, {}
+        created = user not in self.accounts
+        entry = self.accounts.setdefault(user, {"name": record["email"], "email": record["email"],
+                                                "role": BOTH, "enabled": True})
+        if not entry["enabled"] or entry.get("email") != record["email"]:
+            return 403, {}
+        try:
+            status, response = self.enroll(user, entry, data)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            status, response = 400, {}
+        if status != 200:
+            if created:
+                self.accounts.pop(user, None)
+            return status, response
+        return 200, {**response, "username": user}
+
+    def guest_enroll(self, data, address):
+        if data.get("websocket") is not True:
+            return 400, {}
+        _, identity = public_key(data["publicKey"])
+        if identity in self.state["devices"]:
+            return 409, {}
+        if (sum(record["account"] == GUEST for record in self.state["devices"].values()) >= 250
+                or not self.rate(("guest-ip", address), 20)):
+            return 429, {}
+        return self.enroll(GUEST, self.accounts[GUEST], {**data, "role": DEVICE})
+
+    def pairing(self, path, token, data, address):
+        now = int(time.time())
+        self.pairings = {key: item for key, item in self.pairings.items() if item["until"] > now}
+        if path == "/pair/claim":
+            matched = self.operator_identity(token)
+            code = data.get("code", "")
+            if matched is None:
+                return 401, {}
+            if not isinstance(code, str) or not CODE.fullmatch(code):
+                return 400, {}
+            operator_id, operator = matched
+            if not self.rate(("pair-operator", operator_id), 2):
+                return 429, {}
+            item = self.pairings.get(code)
+            if not item or item.get("operator"):
+                return 404, {}
+            proof = f"{secrets.randbelow(1_000_000):06d}"
+            item.update(operator=operator_id, account=operator["account"], name=operator["name"], proof=proof)
+            return 200, {"proof": proof}
+        identity = self.device_identity(token)
+        if identity is None:
+            return 403, {}
+        if path == "/pair/revoke":
+            self.links.pop(identity, None)
+            self.pairings = {code: item for code, item in self.pairings.items() if item["device"] != identity}
+            self.commit()
+            return 200, {}
+        if path == "/pair/new":
+            mode = data.get("permanent", False)
+            password = data.get("password", "")
+            if (type(mode) is not bool or not isinstance(password, str)
+                    or password and (not mode or not 12 <= len(password) <= 128)):
+                return 400, {}
+            if (len(self.pairings) >= 500 or not self.rate(("pair-device", identity), 2)):
+                return 429, {}
+            self.pairings = {code: item for code, item in self.pairings.items() if item["device"] != identity}
+            alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            code = "".join(secrets.choice(alphabet) for _ in range(10))
+            while code in self.pairings:
+                code = "".join(secrets.choice(alphabet) for _ in range(10))
+            password_record = {}
+            if password:
+                salt = secrets.token_hex(16)
+                password_record = {"salt": salt, "password": password_hash(password, salt)}
+            self.pairings[code] = {"device": identity, "until": now + 300, "permanent": mode, **password_record}
+            return 200, {"code": code, "id": identity[:12].upper(), "validFor": 300}
+        code = data.get("code", "")
+        if not isinstance(code, str) or not CODE.fullmatch(code):
+            return 400, {}
+        item = self.pairings.get(code)
+        if not item or item["device"] != identity:
+            return 404, {}
+        if path == "/pair/check":
+            return 200, {key: item[key] for key in ("name", "proof") if key in item}
+        if path != "/pair/approve" or not item.get("operator"):
+            return 409, {}
+        operator = self.state["operators"].get(item["operator"])
+        if not operator or operator["account"] != item["account"] or data.get("proof") != item["proof"]:
+            return 409, {}
+        grants = self.links.setdefault(identity, {})
+        for expired in [key for key, grant in grants.items() if 0 < grant["expires"] < now]:
+            del grants[expired]
+        if len(grants) >= 30 and item["operator"] not in grants:
+            return 409, {}
+        grants[item["operator"]] = {"account": item["account"],
+                                     "expires": 0 if item["permanent"] else now + 900,
+                                     **{key: item[key] for key in ("salt", "password") if key in item}}
+        self.pairings.pop(code)
+        self.commit()
+        return 200, {}
 
     def account_alert(self, path, token, data):
         if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", token):
@@ -268,7 +464,7 @@ class Relay:
             username = self.state["devices"][identity]["account"]
         else:
             username = operator["account"]
-        if not self.accounts.get(username, {}).get("enabled"):
+        if username == GUEST or not self.accounts.get(username, {}).get("enabled"):
             return 403, {}
         keys = self.state.setdefault("accountAlertKeys", {})
         key = keys.get(username)
@@ -319,36 +515,63 @@ class Relay:
         records.setdefault(event_id, (now + 180, box))
         return 200, {}
 
+    def operator_identity(self, token):
+        if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", token):
+            return None
+        digest = token_hash(token[7:])
+        return next(((identity, rec) for identity, rec in self.state["operators"].items()
+                     if hmac.compare_digest(digest, rec["token"])
+                     and self.accounts.get(rec["account"], {}).get("enabled")), None)
+
     def authenticated(self, path, token, data):
-        if not token.startswith("Bearer "):
-            return 401, {}
-        digest = hashlib.sha256(token[7:].encode()).hexdigest()
-        matched = next(((identity, rec) for identity, rec in self.state["operators"].items()
-                        if hmac.compare_digest(digest, rec["token"])), None)
+        matched = self.operator_identity(token)
         if matched is None:
             return 401, {}
         identity, operator = matched
-        if not self.accounts.get(operator["account"], {}).get("enabled"):
-            return 401, {}
+        if path in ("/settings/load", "/settings/save"):
+            backups = self.state.setdefault("settings", {})
+            username = operator["account"]
+            if path == "/settings/load":
+                return 200, {"config": backups.get(username)}
+            config = data.get("config")
+            if not isinstance(config, dict) or len(json.dumps(config, ensure_ascii=False).encode()) > 65536:
+                return 400, {}
+            backups[username] = config
+            self.commit()
+            return 200, {}
         if path.startswith("/accounts"):
             return self.manage_accounts(path, operator["account"], data)
         if path == "/devices/name":
             if operator["account"] != OPERATOR:
                 return 403, {}
-            device = self.state["devices"].get(data.get("id"))
-            if device is None:
+            target = data.get("id")
+            device = self.state["devices"].get(target)
+            if device is None or not self.can_connect(identity, operator, target):
                 return 404, {}
             device["displayName"] = display_name(data.get("name"))
             self.commit()
             return 200, {}
         if path == "/devices":
-            return 200, {"devices": self.list_devices(),
+            return 200, {"devices": self.list_devices(operator["account"], identity),
                          "items": self.inventory(operator["account"], operator_id=identity)}
-        device = self.state["devices"].get(data.get("id"))
-        if (device is None or not device.get("authorized", True)
-                or not self.accounts.get(device["account"], {}).get("enabled")):
+        target = data.get("id")
+        if not self.can_connect(identity, operator, target):
             return 404, {}
+        grant = self.grant(identity, operator, target)
+        if grant and self.state["devices"][target]["account"] != operator["account"] and data.get("websocket") is not True:
+            return 400, {}
+        if grant and grant.get("password"):
+            password = data.get("password", "")
+            if not self.rate(("pair-password", identity, target), 2):
+                return 429, {}
+            if not isinstance(password, str) or not 12 <= len(password) <= 128 or not hmac.compare_digest(
+                password_hash(password, grant["salt"]), grant["password"]
+            ):
+                return 403, {}
+        device = self.state["devices"][target]
         operator["port"] = device["port"]
+        operator["wssOnly"] = bool(grant and device["account"] != operator["account"])
+        operator["connection"] = secrets.token_hex(16)
         self.commit()
         return 200, self.settings(device["port"])
 
@@ -360,10 +583,10 @@ class Relay:
             return 200, {"accounts": [
                 {"username": name, "name": record.get("name", name), "role": record["role"],
                  "enabled": record["enabled"], "admin": name == OPERATOR}
-                for name, record in sorted(self.accounts.items())
+                for name, record in sorted(self.accounts.items()) if name != GUEST
             ]}
         username = data.get("username")
-        if not isinstance(username, str) or not USER_NAME.fullmatch(username):
+        if not isinstance(username, str) or not USER_NAME.fullmatch(username) or username == GUEST:
             return 400, {}
         record = self.accounts.get(username)
         if path == "/accounts/name":
@@ -396,6 +619,8 @@ class Relay:
             elif path == "/accounts/password":
                 if record is None:
                     return 404, {}
+                if "email" in record:
+                    return 403, {}
                 self.revoke(username)
             else:
                 return 404, {}
@@ -408,6 +633,11 @@ class Relay:
 
     def revoke(self, username):
         self.state.get("accountAlertKeys", {}).pop(username, None)
+        for device_id, links in list(self.links.items()):
+            if self.state["devices"].get(device_id, {}).get("account") == username:
+                del self.links[device_id]
+            else:
+                self.links[device_id] = {key: item for key, item in links.items() if item["account"] != username}
         operators = self.state["operators"]
         for key in [key for key, rec in operators.items() if rec["account"] == username]:
             del operators[key]
@@ -421,6 +651,27 @@ class Relay:
                 operator.pop("port")
 
 
+def send_verification(email, code):
+    host = os.environ["JREMOTE_SMTP_HOST"]
+    sender = os.environ["JREMOTE_SMTP_FROM"]
+    port = int(os.environ.get("JREMOTE_SMTP_PORT", "587"))
+    user = os.environ.get("JREMOTE_SMTP_USER")
+    password = os.environ.get("JREMOTE_SMTP_PASSWORD")
+    message = EmailMessage()
+    message["Subject"] = "Tu código de JolufaSoft Remote"
+    message["From"] = sender
+    message["To"] = email
+    message.set_content(f"Tu código es {code}. Se usa una sola vez y vence en 10 minutos.")
+    context = ssl.create_default_context()
+    client = smtplib.SMTP_SSL(host, port, timeout=7, context=context) if port == 465 else smtplib.SMTP(host, port, timeout=7)
+    with client:
+        if port != 465:
+            client.starttls(context=context)
+        if user:
+            client.login(user, password or "")
+        client.send_message(message)
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 5
 
@@ -430,13 +681,26 @@ class Handler(BaseHTTPRequestHandler):
         status = 400
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = 12_000 if path in ("/alerts/publish", "/account-alerts/publish") else 4096
+            limit = 131072 if path == "/settings/save" else (
+                12000 if path in ("/alerts/publish", "/account-alerts/publish") else 4096
+            )
+            mail = None
+            token = self.headers.get("Authorization", "")
+            address = self.client_address[0]
             if 0 < size <= limit:
                 data = json.loads(self.rfile.read(size))
                 if isinstance(data, dict):
                     with self.server.state_lock:
                         if path == "/login":
                             status, payload = self.server.relay.login(data)
+                        elif path == "/email/start":
+                            status, payload, mail = self.server.relay.prepare_email(data, address)
+                        elif path == "/email/verify":
+                            status, payload = self.server.relay.email_verify(data)
+                        elif path == "/guest/enroll":
+                            status, payload = self.server.relay.guest_enroll(data, address)
+                        elif path in ("/pair/new", "/pair/claim", "/pair/check", "/pair/approve", "/pair/revoke"):
+                            status, payload = self.server.relay.pairing(path, token, data, address)
                         elif path == "/devices/inventory":
                             status, payload = self.server.relay.device_inventory(self.headers.get("Authorization", ""))
                         elif path == "/devices/heartbeat":
@@ -449,13 +713,21 @@ class Handler(BaseHTTPRequestHandler):
                             status, payload = self.server.relay.alert(path, self.headers.get("Authorization", ""), data)
                         elif path in (
                             "/devices", "/devices/name", "/connect", "/accounts", "/accounts/create",
-                            "/accounts/password", "/accounts/status", "/accounts/name", "/accounts/both"
+                            "/accounts/password", "/accounts/status", "/accounts/name", "/accounts/both",
+                            "/settings/save", "/settings/load"
                         ):
                             status, payload = self.server.relay.authenticated(
                                 path, self.headers.get("Authorization", ""), data
                             )
                         else:
                             status = 404
+            if mail is not None:
+                try:
+                    send_verification(*mail)
+                except (OSError, smtplib.SMTPException, ValueError):
+                    with self.server.state_lock:
+                        self.server.relay.challenges.pop(payload["challenge"], None)
+                    status, payload = 503, {}
         except (ValueError, KeyError, TypeError, AttributeError):
             pass
         body = json.dumps(payload).encode()
