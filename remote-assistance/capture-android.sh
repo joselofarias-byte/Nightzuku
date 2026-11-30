@@ -30,7 +30,7 @@ def tree():
     adb("shell", "uiautomator", "dump", "/sdcard/window.xml")
     return ET.fromstring(adb("exec-out", "cat", "/sdcard/window.xml"))
 
-def wait_for(label, attempts=8, exact=False):
+def wait_for(label, attempts=8, exact=False, interactive=False):
     for _ in range(attempts):
         current = list(tree().iter("node"))
         launcher_errors = ("launcher isn't responding", "quickstep isn't responding")
@@ -42,6 +42,8 @@ def wait_for(label, attempts=8, exact=False):
                     "com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity")
                 continue
         for node in current:
+            if interactive and node.get("enabled") != "true":
+                continue
             labels = [" ".join(node.get(key, "").split()).casefold() for key in ("text", "content-desc")]
             if label.casefold() in labels or not exact and any(label.casefold() in value for value in labels):
                 return node
@@ -61,7 +63,15 @@ def open_home():
         "com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity")
 
 def tap(label):
-    tap_node(wait_for(label, exact=True))
+    tap_node(wait_for(label, exact=True, interactive=True))
+
+def seek(label):
+    for _ in range(9):
+        for node in tree().iter("node"):
+            if label.casefold() in node.get("text", "").casefold():
+                return
+        adb("shell", "input", "swipe", "530", "1940", "530", "1030", "350")
+    raise RuntimeError("No apareció en la pantalla: " + label)
 
 def shot(name, label):
     wait_for(label)
@@ -84,6 +94,7 @@ adb("shell", "input", "keyevent", "4")
 open_home()
 tap("Menú")
 tap("Avisos entre teléfonos")
+seek("Autorizar números de llamadas entrantes")
 shot("14-avisos", "Permisos de este dispositivo")
 open_home()
 tap("Menú")
@@ -123,6 +134,14 @@ wait_for("Mapa de ubicación")
 adb("shell", "input", "keyevent", "4")
 tap("Proveedor del mapa")
 shot("11-proveedor-mapa", "Dirección HTTPS del estilo del mapa")
+adb("shell", "input", "keyevent", "4")
+seek("Agregar zona")
+tap("Agregar zona")
+shot("18-editor-de-zona", "Radio en metros")
+adb("shell", "input", "keyevent", "4")
+seek("Elegir aplicaciones")
+tap("Elegir aplicaciones")
+shot("19-selector-de-aplicaciones", "Aplicaciones seleccionadas")
 
 # The extra account preview uses sample state on this emulator only.
 if adb("shell", "getprop", "ro.kernel.qemu").strip() != b"1":
