@@ -117,7 +117,7 @@ case "${1:-}" in
         printf '[Service]\nEnvironmentFile=%s\n' "$mail" >"$dropin"
         chmod 0644 "$dropin"
         systemctl daemon-reload
-        systemctl restart jremote-login.service
+        systemctl restart jremote-login.service jremote-wss.service
         probe
         printf 'SMTP configurado. Solicitá un código desde la APK para comprobar la entrega real.\n'
         exit 0
