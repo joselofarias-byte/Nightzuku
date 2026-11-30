@@ -1029,7 +1029,7 @@ index 0000000000000000000000000000000000000000..cf5c51306f004a0a5118a496f2ac3c01
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..bb4c9e1656b66e198b9a4150515baf22ee60d993
+index 0000000000000000000000000000000000000000..b5b2684122cd40dd62d9593d94671e48a5136b15
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareActivity.kt
 @@ -0,0 +1,318 @@
@@ -1144,7 +1144,7 @@ index 0000000000000000000000000000000000000000..bb4c9e1656b66e198b9a4150515baf22
 +        label(R.string.care_title)
 +        label(R.string.care_pairing_hint)
 +        position = label(R.string.care_position_unknown)
-+        if (::position.isInitialized) showPosition()
++        showPosition()
 +        button(R.string.care_refresh_position, ::showPosition)
 +        button(R.string.care_map_open) { startActivity(Intent(this, CareMapActivity::class.java)) }
 +        button(R.string.care_map_provider) { chooseMapProvider() }
@@ -3251,10 +3251,10 @@ index 0000000000000000000000000000000000000000..4454ef1bce820208215097528f326e24
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..26d97adaf0c21d78f02770d1d3019bdd3c3d21f7
+index 0000000000000000000000000000000000000000..7b9629079a8a12562d4e15907c83089a47b69eb4
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,66 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
@@ -3317,9 +3317,7 @@ index 0000000000000000000000000000000000000000..26d97adaf0c21d78f02770d1d3019bdd
 +            if (!care) settings.putBoolean(RemoteAlerts.COMMANDS, false)
 +            if (!alerts && !care) settings.putBoolean(RemoteAlerts.RECEIVE, false)
 +            settings.apply()
-+            if (!AlertDeliveryService.enabled(context)) {
-+                context.stopService(Intent(context, AlertDeliveryService::class.java))
-+            }
++            runCatching { AlertDeliveryService.update(context) }
 +        }
 +    }
 +}
