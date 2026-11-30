@@ -166,17 +166,38 @@ with TemporaryDirectory() as directory:
     fixture.write_text(
         '<map><string name="server.OPERATOR">capturas.invalid</string>'
         '<string name="token">token-local-sin-servidor</string>'
+        '<string name="server.DEVICE">capturas.invalid</string>'
+        '<string name="username.OPERATOR">usuario-prueba</string>'
+        '<string name="username.DEVICE">usuario-prueba</string>' 
         '<boolean name="singleSession" value="true"/>'
         '<boolean name="admin" value="true"/></map>',
         encoding="utf-8",
     )
     adb("push", str(fixture), prefs + "/relay_login.xml")
+    receiver = Path(directory, "remote_assistance.xml")
+    receiver.write_text(
+        '<map><string name="DEVICE.host">capturas.invalid</string>'
+        '<string name="DEVICE.user">remote-device-01</string>'
+        '<string name="DEVICE.fingerprint">SHA256:' + 'A' * 43 + '</string></map>',
+        encoding="utf-8",
+    )
+    adb("push", str(receiver), prefs + "/remote_assistance.xml")
 adb("shell", "chown", "-R", owner + ":" + owner, prefs)
 adb("shell", "chmod", "770", prefs)
-adb("shell", "chmod", "660", prefs + "/relay_login.xml")
+adb("shell", "chmod", "660", prefs + "/relay_login.xml", prefs + "/remote_assistance.xml")
 adb("shell", "restorecon", "-R", prefs)
 adb("shell", "am", "start", "-W", "-n", package + "/com.scrcpy.remote.ui.AssistLauncherActivity")
 shot("15-operador", "Dispositivos de tu cuenta")
+tap("Activar asistencia permanente")
+shot("22-aceptacion-asistencia", "Aceptación de asistencia remota")
+confirm = wait_for("Aceptar y activar", exact=True)
+assert confirm.get("enabled") == "false"
+seek("Acepto por decisión propia")
+shot("23-aceptacion-voluntaria", "Acepto por decisión propia")
+tap_node(wait_for("Acepto por decisión propia"))
+assert wait_for("Aceptar y activar", exact=True).get("enabled") == "false"
+tap("No aceptar")
+wait_for("Activar asistencia permanente", exact=True)
 tap("Menú")
 tap("Cerrar sesión")
 shot("17-cerrar-sesion", "Se cerrará la sesión en este dispositivo")

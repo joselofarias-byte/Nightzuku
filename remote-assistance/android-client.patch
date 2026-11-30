@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392f51edbac8bcf8e771903251cc5aca5046..d6915d56231568e844a030535466f60d8c12a6da 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..7bfc9307aa2c780a15bfbd7bcb961af78a780fc8 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,11 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -24,8 +24,8 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..d6915d56231568e844a030535466f60d
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 23
-+        versionName = "0.9.12-beta"
++        versionCode = 24
++        versionName = "0.9.13-beta"
 +        buildConfigField("String", "ASSIST_DEFAULT_SERVER", buildConfigString(assistDefaultServer.get()))
 +        buildConfigField("String", "ASSIST_TAILNET_SERVER", buildConfigString(assistTailnetServer.get()))
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -141,7 +141,7 @@ index 8cfd99abc82a069628552cfdcbf08e16a427e534..0cead1066d2fde831afacb82c0ed6b47
  
      private fun show(content: @Composable () -> Unit) {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9830c72ec82d664d024a2e90292ffd198b..1cd882ef9f03cd6c33e513302341dfe145a933b9 100644
+index 21f85d9830c72ec82d664d024a2e90292ffd198b..3f892f5f987f7f8099240a112282636be5e31d7a 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,26 @@
@@ -248,7 +248,7 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..1cd882ef9f03cd6c33e513302341dfe1
  
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
-@@ -92,6 +123,23 @@
+@@ -92,6 +123,24 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -262,6 +262,7 @@ index 21f85d9830c72ec82d664d024a2e90292ffd198b..1cd882ef9f03cd6c33e513302341dfe1
 +            android:exported="false"
 +            android:foregroundServiceType="connectedDevice" />
 +
++        <receiver android:name=".assist.AssistRevokeReceiver" android:exported="false" />
 +        <receiver android:name=".assist.AssistanceBootReceiver" android:exported="false">
 +            <intent-filter>
 +                <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -1334,15 +1335,14 @@ index 0000000000000000000000000000000000000000..e38666fac6f7de95bb274850e3e17cac
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..9cbd8c1133d5962e68071cb54162e793a0751451
+index 0000000000000000000000000000000000000000..3fac6bc6f871e3eccafd99269f92d14e5bc940df
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,138 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.content.Context
 +import android.content.Intent
-+import com.scrcpy.remote.assist.AvailabilityService
 +import com.scrcpy.remote.assist.RelayLogin
 +import com.scrcpy.remote.scrcpy.AppPackage
 +import org.json.JSONArray
@@ -1427,7 +1427,7 @@ index 0000000000000000000000000000000000000000..9cbd8c1133d5962e68071cb54162e793
 +    }
 +
 +    fun restore(context: Context, config: Config) {
-+        AvailabilityService.stop(context)
++        com.scrcpy.remote.assist.AssistConsent.revoke(context)
 +        com.scrcpy.remote.assist.RelaySession.temporary = null
 +        com.scrcpy.remote.assist.AssistPreferences(context).clearReceiver()
 +        context.stopService(Intent(context, AlertDeliveryService::class.java))
@@ -2948,6 +2948,51 @@ index 0000000000000000000000000000000000000000..fe75d1a7c22f5ce5775f882426268ea8
 +        })
 +    }
 +}
+diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistConsent.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistConsent.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b62e8c9390488ec189061c9a877735e94d738d8
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/assist/AssistConsent.kt
+@@ -0,0 +1,39 @@
++package com.scrcpy.remote.assist
++
++import android.content.Context
++import java.security.MessageDigest
++
++internal object AssistConsent {
++    private const val VERSION = 1
++    private const val ACCEPTED_SCOPE = "accepted_scope"
++
++    private fun preferences(context: Context) =
++        context.getSharedPreferences("assist_consent", Context.MODE_PRIVATE)
++
++    fun scope(context: Context): String? {
++        val host = RelayLogin.resolveServer(RelaySession.server(context, AssistRole.DEVICE))
++        val local = context.getSharedPreferences("relay_login", Context.MODE_PRIVATE)
++        val account = RelaySession.temporary?.username ?: local.getString("username.DEVICE", null)
++        val profile = AssistPreferences(context).profile(AssistRole.DEVICE)
++        if (!RelayLogin.validServer(host) || account.isNullOrBlank() || !profile.isValid()) return null
++        val value = listOf(VERSION.toString(), host, account, profile.fingerprint).joinToString("\n")
++        return MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
++            .joinToString("") { "%02x".format(it) }
++    }
++
++    fun accepted(context: Context): Boolean {
++        val scope = scope(context) ?: return false
++        return preferences(context).getString(ACCEPTED_SCOPE, null) == scope
++    }
++
++    fun accept(context: Context, expectedScope: String): Boolean {
++        if (expectedScope != scope(context)) return false
++        preferences(context).edit().putString(ACCEPTED_SCOPE, expectedScope).apply()
++        return true
++    }
++
++    fun revoke(context: Context) {
++        preferences(context).edit().remove(ACCEPTED_SCOPE).apply()
++        AvailabilityService.stop(context)
++    }
++}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistDeviceAdmin.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistDeviceAdmin.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..b17bc7b34e7ad6dca4c2fa7ddd7528e70fdb73f2
@@ -3162,10 +3207,10 @@ index 0000000000000000000000000000000000000000..4454ef1bce820208215097528f326e24
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..cb8da846e697097c51db01b1108f077ec5884a9d
+index 0000000000000000000000000000000000000000..5012be978e35a2480c6e0b20b9f91f661f4c4b43
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,202 @@
 +package com.scrcpy.remote.assist
 +
 +import android.app.Notification
@@ -3206,7 +3251,7 @@ index 0000000000000000000000000000000000000000..cb8da846e697097c51db01b1108f077e
 +    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
 +        val preferences = AssistPreferences(this)
 +        val profile = preferences.profile(AssistRole.DEVICE)
-+        if (!preferences.enabled || !profile.isValid() || !canNotify(this)) {
++        if (!preferences.enabled || !AssistConsent.accepted(this) || !profile.isValid() || !canNotify(this)) {
 +            stopSelf()
 +            return START_NOT_STICKY
 +        }
@@ -3239,7 +3284,7 @@ index 0000000000000000000000000000000000000000..cb8da846e697097c51db01b1108f077e
 +
 +    private suspend fun keepAvailable(profile: AssistProfile) {
 +        var retryDelay = 2_000L
-+        while (canNotify(this)) {
++        while (canNotify(this) && AssistConsent.accepted(this) && AssistPreferences(this).enabled) {
 +            if (!LocalAdb.ready(this, profile.adbPort, restore = android.os.Build.VERSION.SDK_INT >= 30)) {
 +                publish(R.string.assist_wait_adb)
 +                delay(5_000)
@@ -3259,7 +3304,7 @@ index 0000000000000000000000000000000000000000..cb8da846e697097c51db01b1108f077e
 +                session.setPortForwardingR(LOOPBACK, profile.relayPort, LOOPBACK, profile.adbPort)
 +                retryDelay = 2_000L
 +                publish(R.string.assist_available)
-+                while (session.isConnected && canNotify(this) && AssistSsh.adbAvailable(profile.adbPort)) {
++                while (session.isConnected && canNotify(this) && AssistConsent.accepted(this) && AssistSsh.adbAvailable(profile.adbPort)) {
 +                    delay(2_000)
 +                }
 +            } catch (failure: JSchException) {
@@ -3293,6 +3338,9 @@ index 0000000000000000000000000000000000000000..cb8da846e697097c51db01b1108f077e
 +                PendingIntent.getActivity(this, 1, Intent(this, RemoteAssistActivity::class.java)
 +                    .putExtra(RemoteAssistActivity.EXTRA_ADMIN_ENTRY, true),
 +                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
++            .addAction(Notification.Action.Builder(null, getString(R.string.assist_consent_revoke),
++                PendingIntent.getBroadcast(this, 2, Intent(this, AssistRevokeReceiver::class.java),
++                    PendingIntent.FLAG_IMMUTABLE)).build())
 +            .setCategory(Notification.CATEGORY_SERVICE)
 +            .setOnlyAlertOnce(true)
 +            .setOngoing(true)
@@ -3322,6 +3370,7 @@ index 0000000000000000000000000000000000000000..cb8da846e697097c51db01b1108f077e
 +        }
 +
 +        internal fun start(context: Context) {
++            if (!AssistConsent.accepted(context)) return
 +            ContextCompat.startForegroundService(context, Intent(context, AvailabilityService::class.java))
 +        }
 +
@@ -3332,6 +3381,12 @@ index 0000000000000000000000000000000000000000..cb8da846e697097c51db01b1108f077e
 +            if (wasEnabled) DevicePresence.publishOnce(context, "paused")
 +            context.stopService(Intent(context, AvailabilityService::class.java))
 +        }
++    }
++}
++
++class AssistRevokeReceiver : BroadcastReceiver() {
++    override fun onReceive(context: Context, intent: Intent) {
++        AssistConsent.revoke(context)
 +    }
 +}
 +
@@ -4559,10 +4614,10 @@ index 0000000000000000000000000000000000000000..a84fd3b79abe365cf2acd3513a92f714
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..27d92cffce62a8491c44c6e08daaee029b215fb7
+index 0000000000000000000000000000000000000000..86f1f58dc4fb42cb8874bcd764d2b6557028de1a
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,119 @@
 +package com.scrcpy.remote.ui
 +
 +import android.content.Intent
@@ -4575,6 +4630,7 @@ index 0000000000000000000000000000000000000000..27d92cffce62a8491c44c6e08daaee02
 +import androidx.lifecycle.lifecycleScope
 +import com.scrcpy.remote.R
 +import com.scrcpy.remote.assist.AppLock
++import com.scrcpy.remote.assist.AssistConsent
 +import com.scrcpy.remote.assist.AssistPreferences
 +import com.scrcpy.remote.assist.AssistRole
 +import com.scrcpy.remote.assist.AvailabilityService
@@ -4612,12 +4668,13 @@ index 0000000000000000000000000000000000000000..27d92cffce62a8491c44c6e08daaee02
 +        )
 +        val state = when {
 +            !registered -> R.string.assist_home_setup_required
++            !AssistConsent.accepted(this) -> R.string.assist_consent_required
++            !preferences.enabled -> R.string.assist_disabled
 +            !AvailabilityService.canNotify(this) -> {
 +                DevicePresence.publishOnce(this, "notification")
 +                R.string.assist_notifications_required
 +            }
 +            else -> {
-+                preferences.enabled = true
 +                val result = runCatching { AvailabilityService.start(this) }
 +                if (result.isFailure) preferences.enabled = false
 +                if (result.isSuccess) R.string.assist_connecting else R.string.assist_service_error
@@ -4657,6 +4714,15 @@ index 0000000000000000000000000000000000000000..27d92cffce62a8491c44c6e08daaee02
 +            }
 +        })
 +        setContentView(view)
++        if (AssistConsent.accepted(this)) view.addView(Button(this).apply {
++            setText(R.string.assist_consent_revoke)
++            styleAssistAction()
++            setOnClickListener {
++                AssistConsent.revoke(this@AssistLauncherActivity)
++                status.setText(R.string.assist_consent_required)
++                visibility = android.view.View.GONE
++            }
++        })
 +        if (state == R.string.assist_connecting) lifecycleScope.launch {
 +            AvailabilityService.status.collect { if (it != R.string.assist_disabled) status.setText(it) }
 +        }
@@ -5596,10 +5662,10 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136cec02e3dd
+index 0000000000000000000000000000000000000000..80b5f5bfe403946e89a29fd56e1d531076af3b0a
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1437 @@
+@@ -0,0 +1,1504 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -5649,6 +5715,7 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +import com.scrcpy.remote.BuildConfig
 +import com.scrcpy.remote.R
 +import com.scrcpy.remote.assist.AppLock
++import com.scrcpy.remote.assist.AssistConsent
 +import com.scrcpy.remote.assist.AssistPreferences
 +import com.scrcpy.remote.assist.AssistProfile
 +import com.scrcpy.remote.assist.AssistRole
@@ -5682,6 +5749,7 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +    private lateinit var inventoryState: TextView
 +    private lateinit var localState: TextView
 +    private lateinit var localReceive: Button
++    private lateinit var localConsent: Button
 +    private lateinit var refreshInventoryButton: Button
 +    private var hasInventory = false
 +    private lateinit var action: Button
@@ -5714,6 +5782,7 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +            ?: if (preferences.enabled || login.getBoolean("receiveRole", false)) AssistRole.DEVICE
 +            else AssistRole.OPERATOR
 +        migrateSession()
++        if (preferences.enabled && !AssistConsent.accepted(this)) AvailabilityService.stop(this)
 +        val layout = LinearLayout(this).apply {
 +            orientation = LinearLayout.VERTICAL
 +            setPadding(dp(20), dp(24), dp(20), dp(24))
@@ -5765,6 +5834,7 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +        local.addView(label(R.string.assist_this_device, 16f, bold = true))
 +        localState = label(R.string.assist_disabled, 14f, tone = R.color.assist_muted).also(local::addView)
 +        localReceive = local.button(R.string.assist_enable, callback = ::toggleAvailability)
++        localConsent = local.button(R.string.assist_consent_permissions, inline = true) { showAssistConsent(false) }
 +
 +        val panel = layout.card().also { signInPanel = it }
 +        signInHeading = label(R.string.assist_sign_in, 22f, bold = true).apply {
@@ -5919,6 +5989,8 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +        localReceive.visibility = if (enrolled(AssistRole.DEVICE)) View.VISIBLE else View.GONE
 +        localReceive.setText(if (preferences.enabled) R.string.assist_disable else R.string.assist_enable)
 +        localReceive.isEnabled = !busy
++        localConsent.visibility = localReceive.visibility
++        localConsent.isEnabled = !busy
 +        refreshInventoryButton.isEnabled = !busy
 +        signInPanel.visibility = if (registered) View.GONE else View.VISIBLE
 +        signInHeading.visibility = signInPanel.visibility
@@ -6018,7 +6090,7 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +    }
 +
 +    private fun logOut() {
-+        AvailabilityService.stop(this)
++        AssistConsent.revoke(this)
 +        RelaySession.temporary = null
 +        preferences.clearReceiver()
 +        hasInventory = false
@@ -6398,6 +6470,10 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +    }
 +
 +    private fun enableAvailability() {
++        if (!AssistConsent.accepted(this)) {
++            showAssistConsent(true)
++            return
++        }
 +        if (Build.VERSION.SDK_INT >= 33 && !AvailabilityService.canNotify(this)) {
 +            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
 +        } else {
@@ -6405,7 +6481,68 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +        }
 +    }
 +
++    private fun showAssistConsent(requestActivation: Boolean) {
++        val scope = AssistConsent.scope(this) ?: run {
++            message(R.string.assist_home_setup_required)
++            return
++        }
++        val hadConsent = AssistConsent.accepted(this)
++        val body = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(22), dp(12), dp(22), dp(8))
++        }
++        val host = server(AssistRole.DEVICE)
++        body.addView(label(R.string.assist_consent_scope, 15f).apply {
++            text = getString(R.string.assist_consent_scope, host)
++        })
++        body.addView(label(R.string.assist_consent_safety, 15f).apply { setPadding(0, dp(12), 0, 0) })
++        val builder = AlertDialog.Builder(this).setTitle(R.string.assist_consent_title)
++            .setView(ScrollView(this).apply { addView(body) })
++            .setNegativeButton(if (requestActivation) R.string.assist_consent_decline else R.string.close, null)
++        if (!requestActivation) {
++            body.button(R.string.alerts_title, inline = true) {
++                startActivity(Intent(this, com.scrcpy.remote.alerts.AlertSettingsActivity::class.java))
++            }
++            body.button(R.string.care_title, inline = true) {
++                startActivity(Intent(this, com.scrcpy.remote.alerts.CareActivity::class.java))
++            }
++            body.button(R.string.assist_consent_android, inline = true) {
++                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
++                    android.net.Uri.fromParts("package", packageName, null)))
++            }
++            if (hadConsent) builder.setPositiveButton(R.string.assist_consent_revoke) { _, _ ->
++                AssistConsent.revoke(this)
++                render()
++            }
++            builder.show()
++            return
++        }
++        fun declaration(@StringRes text: Int) = CheckBox(this).apply {
++            setText(text)
++            minHeight = dp(48)
++            body.addView(this)
++        }
++        val requested = declaration(R.string.assist_consent_requested)
++        val voluntary = declaration(R.string.assist_consent_voluntary)
++        val dialog = builder.setPositiveButton(R.string.assist_consent_accept, null).create()
++        dialog.setOnShowListener {
++            val confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
++            confirm.isEnabled = false
++            val update = { confirm.isEnabled = requested.isChecked && voluntary.isChecked }
++            requested.setOnCheckedChangeListener { _, _ -> update() }
++            voluntary.setOnCheckedChangeListener { _, _ -> update() }
++            confirm.setOnClickListener {
++                if (requested.isChecked && voluntary.isChecked && AssistConsent.accept(this, scope)) {
++                    dialog.dismiss()
++                    enableAvailability()
++                }
++            }
++        }
++        dialog.show()
++    }
++
 +    private fun activate() {
++        if (!AssistConsent.accepted(this)) return
 +        if (!enrolled(AssistRole.DEVICE) || !AvailabilityService.canNotify(this)) {
 +            message(R.string.assist_notifications_required)
 +            return
@@ -6762,11 +6899,11 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +                            }.show()
 +                    }
 +                    1 -> {
-+                        if (enrolled(AssistRole.DEVICE) && AvailabilityService.canNotify(this)) {
-+                            stopService(Intent(this, AvailabilityService::class.java))
-+                            preferences.enabled = true
-+                            runCatching { AvailabilityService.start(this) }
-+                                .onFailure { message(R.string.assist_service_error) }
++                        if (enrolled(AssistRole.DEVICE)) {
++                            if (preferences.enabled && AssistConsent.accepted(this)) {
++                                stopService(Intent(this, AvailabilityService::class.java))
++                            }
++                            enableAvailability()
 +                        } else message(R.string.assist_home_setup_required)
 +                    }
 +                    2 -> {
@@ -6809,10 +6946,6 @@ index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136c
 +                    return@setSingleChoiceItems
 +                }
 +                login.edit().putString("assistedHome", picked.name).apply()
-+                if (picked != AssistHome.FULL) {
-+                    preferences.enabled = true
-+                    runCatching { AvailabilityService.start(this) }.onFailure { message(R.string.assist_service_error) }
-+                }
 +                dialog.dismiss()
 +                render()
 +            }.setNegativeButton(android.R.string.cancel, null).show()
@@ -7133,10 +7266,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..b5d8361ed281c958b7749c88b75117be8b5016df
+index 0000000000000000000000000000000000000000..7ed61a146e19b6b97d4d57f36d1f993c1c487386
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,351 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -7476,6 +7609,17 @@ index 0000000000000000000000000000000000000000..b5d8361ed281c958b7749c88b75117be
 +    <string name="alerts_outgoing_call">Llamada saliente</string>
 +    <string name="alerts_sign_in_required">Iniciá sesión para compartir avisos con tus dispositivos.</string>
 +    <string name="alerts_account_unavailable">Configuración guardada. No se pudo activar el canal de la cuenta. Comprobá la conexión o actualizá el relay.</string>
++    <string name="assist_consent_title">Aceptación de asistencia remota</string>
++    <string name="assist_consent_scope">Al activar la asistencia, los controladores habilitados en %1$s podrán ver y manejar la pantalla de este teléfono mediante ADB. Podrían ver información personal en pantalla. Los permisos de depuración de Android también pueden permitir ejecutar comandos y administrar aplicaciones. La disponibilidad puede continuar en segundo plano y al reiniciar el teléfono mientras siga activa. Los permisos de Avisos y Cuidado se gestionan por separado.</string>
++    <string name="assist_consent_safety">Podés cambiar permisos desde la aplicación y retirar la autorización en cualquier momento desde esta pantalla o desde la notificación de asistencia. Si te presionan, cancelá y hablá con alguien de confianza. Si estás en peligro, llamá al servicio policial.</string>
++    <string name="assist_consent_requested">Conozco a la persona a quien le pedí ayuda y solicité la asistencia voluntariamente.</string>
++    <string name="assist_consent_voluntary">Acepto por decisión propia, sin engaños, presiones ni amenazas.</string>
++    <string name="assist_consent_accept">Aceptar y activar</string>
++    <string name="assist_consent_decline">No aceptar</string>
++    <string name="assist_consent_revoke">Retirar autorización</string>
++    <string name="assist_consent_permissions">Autorizaciones de asistencia</string>
++    <string name="assist_consent_android">Permisos de Android</string>
++    <string name="assist_consent_required">Falta aceptar la asistencia remota en este teléfono.</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699c463bef82d44bd5fa28efeae3e8ca0a68..2d77dc895949f5a51f03795f8d49345f315c777a 100644

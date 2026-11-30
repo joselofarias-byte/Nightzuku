@@ -1,4 +1,4 @@
-# JolufaSoft Remote 0.9.12-beta
+# JolufaSoft Remote 0.9.13-beta
 
 Iniciá sesión una vez para abrir el inventario de dispositivos. Una cuenta con ambos permisos puede controlar dispositivos y activar la asistencia en el propio equipo durante la misma sesión. Oracle · JolufaSoft se selecciona en una instalación nueva y Tailscale · Oracle A1 Hop también aparece en el selector. Las direcciones predeterminadas se pueden sustituir al compilar.
 
@@ -18,6 +18,12 @@ con la llave privada de cada instalación. Los puertos internos de ADB y del rel
 Los servidores se agregan en Configuración de servidores. En Avisos entre teléfonos se configura el servidor principal y, opcionalmente, un respaldo.
 
 El respaldo **Tailscale · Oracle A1 Hop** usa la ruta privada del mismo Oracle. Un VPS independiente se añade por dominio una vez que tiene su propio relay operativo y cuentas configuradas.
+
+## Aceptación de asistencia remota
+
+En el teléfono asistido, **Activar asistencia permanente** abre el aviso de alcance antes de conectar. Las dos declaraciones se marcan por separado. La aceptación se guarda en el teléfono para esa cuenta, servidor y versión del aviso. Los equipos que ya estaban disponibles deben aceptar la primera vez tras actualizar.
+
+**Retirar autorización** cierra la asistencia de JolufaSoft Remote. Está en **Este dispositivo → Autorizaciones de asistencia** y en la notificación de asistencia activa. La asistencia pausada o retirada no vuelve a activarse por abrir una pantalla simplificada ni por reiniciar el teléfono. Avisos, Cuidado y los permisos generales de Android se pueden revisar desde el mismo diálogo.
 
 ## Avisos de teléfono en la misma cuenta
 
