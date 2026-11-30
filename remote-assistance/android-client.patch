@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392f51edbac8bcf8e771903251cc5aca5046..74347cb85c6f3c0bda51d7c10dde3d806b2986b9 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..d6915d56231568e844a030535466f60d8c12a6da 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,11 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -24,8 +24,8 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..74347cb85c6f3c0bda51d7c10dde3d80
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 22
-+        versionName = "0.9.11-beta"
++        versionCode = 23
++        versionName = "0.9.12-beta"
 +        buildConfigField("String", "ASSIST_DEFAULT_SERVER", buildConfigString(assistDefaultServer.get()))
 +        buildConfigField("String", "ASSIST_TAILNET_SERVER", buildConfigString(assistTailnetServer.get()))
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -327,14 +327,68 @@ index a29ada3065edbdb4b1228a40f56dfba8a1623d1f..fa12f814269298db98883aa0ca717253
      }
    ]
  }
-diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt
+diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AccountAlerts.kt b/app/src/main/java/com/scrcpy/remote/alerts/AccountAlerts.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda3318554935adbc
+index 0000000000000000000000000000000000000000..fa6ee6f48085981d589defa54a3d79f8f9b85b78
 --- /dev/null
-+++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt
-@@ -0,0 +1,96 @@
++++ b/app/src/main/java/com/scrcpy/remote/alerts/AccountAlerts.kt
+@@ -0,0 +1,47 @@
 +package com.scrcpy.remote.alerts
 +
++import android.content.Context
++import com.scrcpy.remote.assist.AssistPreferences
++import com.scrcpy.remote.assist.AssistRole
++import com.scrcpy.remote.assist.RelayLogin
++import com.scrcpy.remote.assist.RelaySession
++import org.json.JSONObject
++
++internal object AccountAlerts {
++    const val OWNER = "telephoneAlertsOwner"
++
++    data class Session(val host: String, val username: String, val token: String) {
++        val owner: String get() = "$host/$username"
++    }
++
++    fun session(context: Context): Session? {
++        val saved = context.getSharedPreferences("relay_login", Context.MODE_PRIVATE)
++        val temporary = RelaySession.temporary
++        for (role in AssistRole.entries) {
++            val host = RelayLogin.resolveServer(RelaySession.server(context, role))
++            if (!RelayLogin.validServer(host)) continue
++            val name = temporary?.username ?: saved.getString("username.${role.name}", "").orEmpty()
++            val token = if (role == AssistRole.OPERATOR) {
++                if (temporary != null) temporary.operatorToken.orEmpty() else saved.getString("token", "").orEmpty()
++            } else AssistPreferences(context).profile(role).let { it.presenceToken.ifBlank { it.tunnelToken } }
++            if (name.isNotBlank() && token.isNotBlank()) return Session(host, name, token)
++        }
++        return null
++    }
++
++    fun active(context: Context): Session? = session(context)?.takeIf {
++        RemoteAlerts.prefs(context).getString(OWNER, "") == it.owner
++    }
++
++    @Volatile private var cached: Pair<Session, String>? = null
++
++    fun key(session: Session): String {
++        cached?.takeIf { it.first == session }?.let { return it.second }
++        val key = RelayLogin.request(session.host, "account-alerts/key", JSONObject(), session.token, 4000).getString("key")
++        check(RemoteAlerts.validKey(key))
++        cached = session to key
++        return key
++    }
++
++    fun clear() { cached = null }
++}
+diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..61ef1c86dd79c42331fe9a35ccd9bd1559e01959
+--- /dev/null
++++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertDeliveryService.kt
+@@ -0,0 +1,173 @@
++package com.scrcpy.remote.alerts
++
++import android.Manifest
 +import android.app.Notification
 +import android.app.NotificationChannel
 +import android.app.NotificationManager
@@ -343,6 +397,12 @@ index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda331855
 +import android.content.Context
 +import android.content.Intent
 +import android.content.pm.ServiceInfo
++import android.content.pm.PackageManager
++import android.database.ContentObserver
++import android.os.Handler
++import android.os.Looper
++import android.provider.Telephony
++import kotlinx.coroutines.channels.Channel
 +import android.os.IBinder
 +import androidx.core.app.ServiceCompat
 +import androidx.core.content.ContextCompat
@@ -359,6 +419,8 @@ index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda331855
 +class AlertDeliveryService : Service() {
 +    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 +    private var delivery: Job? = null
++    private var smsObserver: ContentObserver? = null
++    private var sentSmsJob: Job? = null
 +
 +    override fun onBind(intent: Intent?): IBinder? = null
 +
@@ -366,7 +428,9 @@ index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda331855
 +        val settings = RemoteAlerts.prefs(this)
 +        val key = settings.getString(RemoteAlerts.KEY, "").orEmpty()
 +        val hosts = RemoteAlerts.servers(this)
-+        if (!enabled(this) || !RemoteAlerts.validKey(key) || hosts.isEmpty()) {
++        val account = AccountAlerts.active(this)
++        val legacy = RemoteAlerts.validKey(key) && hosts.isNotEmpty()
++        if (!enabled(this) || !legacy && account == null) {
 +            stopSelf()
 +            return START_NOT_STICKY
 +        }
@@ -381,17 +445,29 @@ index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda331855
 +            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
 +        delivery?.cancel()
 +        delivery = null
++        stopSentSmsObserver()
++        if (account != null && settings.getBoolean(RemoteAlerts.SENT_SMS, false) &&
++            checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED) {
++            startSentSmsObserver(account)
++        }
 +        if (!polling(this)) return START_STICKY
 +        delivery = scope.launch {
 +            val seen = settings.getStringSet("seen", emptySet()).orEmpty().toMutableSet()
 +            var pause = 0L
 +            while (isActive && enabled(this@AlertDeliveryService) && polling(this@AlertDeliveryService)) {
 +                delay(pause)
-+                if (settings.getString(RemoteAlerts.KEY, "") != key || RemoteAlerts.servers(this@AlertDeliveryService) != hosts) break
++                if (settings.getString(RemoteAlerts.KEY, "").orEmpty() != key ||
++                    RemoteAlerts.servers(this@AlertDeliveryService) != hosts ||
++                    AccountAlerts.active(this@AlertDeliveryService) != account) break
 +                val oldSize = seen.size
 +                var ok = false
-+                for (host in hosts) {
++                if (legacy) for (host in hosts) {
 +                    if (runCatching { RemoteAlerts.poll(this@AlertDeliveryService, key, host, seen) }.isSuccess) ok = true
++                }
++                if (account != null && settings.getBoolean(RemoteAlerts.RECEIVE, false)) {
++                    if (runCatching {
++                        RemoteAlerts.poll(this@AlertDeliveryService, AccountAlerts.key(account), account.host, seen, account)
++                    }.isSuccess) ok = true
 +                }
 +                if (seen.size != oldSize) {
 +                    while (seen.size > 128) seen.remove(seen.first())
@@ -404,7 +480,54 @@ index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda331855
 +        return START_STICKY
 +    }
 +
++    private fun startSentSmsObserver(session: AccountAlerts.Session) {
++        val signals = Channel<Unit>(Channel.CONFLATED)
++        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
++            override fun onChange(selfChange: Boolean) { signals.trySend(Unit) }
++        }
++        val ok = runCatching {
++            contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
++        }.isSuccess
++        if (!ok) return
++        smsObserver = observer
++        sentSmsJob = scope.launch {
++            val uri = Telephony.Sms.Sent.CONTENT_URI
++            val id = android.provider.BaseColumns._ID
++            val address = Telephony.Sms.ADDRESS
++            val date = Telephony.Sms.DATE
++            val started = System.currentTimeMillis()
++            // Only new provider rows from this active session; no backfill of sent history.
++            var lastId = -1L
++            signals.trySend(Unit)
++            for (signal in signals) {
++                if (AccountAlerts.active(this@AlertDeliveryService) != session ||
++                    !RemoteAlerts.prefs(this@AlertDeliveryService).getBoolean(RemoteAlerts.SENT_SMS, false) ||
++                    !RemoteAlerts.permissions(this@AlertDeliveryService)) break
++                try {
++                    contentResolver.query(uri, arrayOf(id, address, date), "$id > ? AND $date >= ?",
++                        arrayOf(lastId.toString(), started.toString()), "$id ASC")?.use { cursor ->
++                        while (cursor.moveToNext()) {
++                            lastId = cursor.getLong(0)
++                            val number = cursor.getString(1)
++                            if (!number.isNullOrBlank()) {
++                                RemoteAlerts.enqueue(this@AlertDeliveryService, RemoteAlerts.SENT_SMS, number)
++                            }
++                        }
++                    }
++                } catch (_: SecurityException) { break }
++            }
++        }
++    }
++
++    private fun stopSentSmsObserver() {
++        sentSmsJob?.cancel()
++        sentSmsJob = null
++        smsObserver?.let(contentResolver::unregisterContentObserver)
++        smsObserver = null
++    }
++
 +    override fun onDestroy() {
++        stopSentSmsObserver()
 +        scope.cancel()
 +        super.onDestroy()
 +    }
@@ -413,8 +536,15 @@ index 0000000000000000000000000000000000000000..98c7274fb4e180a60af9b10eda331855
 +        private const val CHANNEL = "alert_delivery"
 +        internal fun enabled(context: Context): Boolean {
 +            val settings = RemoteAlerts.prefs(context)
-+            return RemoteAlerts.permissions(context) && listOf(RemoteAlerts.RECEIVE, RemoteAlerts.SMS, RemoteAlerts.CALL, RemoteAlerts.COMMANDS)
-+                .any { settings.getBoolean(it, false) }
++            val owner = settings.getString(AccountAlerts.OWNER, "").orEmpty()
++            val manual = RemoteAlerts.validKey(settings.getString(RemoteAlerts.KEY, "").orEmpty()) &&
++                RemoteAlerts.servers(context).isNotEmpty()
++            val legacy = manual && (settings.getBoolean(RemoteAlerts.COMMANDS, false) ||
++                settings.getBoolean(RemoteAlerts.RECEIVE, false) ||
++                owner.isEmpty() && listOf(RemoteAlerts.SMS, RemoteAlerts.CALL).any { settings.getBoolean(it, false) })
++            val account = AccountAlerts.active(context) != null && listOf(RemoteAlerts.RECEIVE, RemoteAlerts.SMS,
++                RemoteAlerts.CALL, RemoteAlerts.SENT_SMS, RemoteAlerts.OUTGOING_CALL).any { settings.getBoolean(it, false) }
++            return RemoteAlerts.permissions(context) && (legacy || account)
 +        }
 +
 +        private fun polling(context: Context): Boolean {
@@ -517,10 +647,10 @@ index 0000000000000000000000000000000000000000..e3e25595423c68d66cfe8899ca00e4f5
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6db14ad5c
+index 0000000000000000000000000000000000000000..46ebe01768c03ceff2f5973aca5c0fe1c20a6535
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertSettingsActivity.kt
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,290 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -549,11 +679,17 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +import com.scrcpy.remote.ui.LockProtectedActivity
 +import com.scrcpy.remote.ui.styleAssistAction
 +import java.util.Locale
++import androidx.lifecycle.lifecycleScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
 +
 +class AlertSettingsActivity : LockProtectedActivity() {
 +    private lateinit var hidePairingKey: () -> Unit
 +    private lateinit var smsPermissionStatus: TextView
 +    private lateinit var callPermissionStatus: TextView
++    private lateinit var sentPermissionStatus: TextView
 +    private val settings by lazy { RemoteAlerts.prefs(this) }
 +    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
 +        runCatching { AlertDeliveryService.update(this) }
@@ -567,6 +703,8 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +        if (::smsPermissionStatus.isInitialized && ::callPermissionStatus.isInitialized) {
 +            smsPermissionStatus.setText(if (hasPermission(Manifest.permission.RECEIVE_SMS))
 +                R.string.alerts_sms_permission_granted else R.string.alerts_sms_permission_missing)
++            sentPermissionStatus.setText(if (hasPermission(Manifest.permission.READ_SMS))
++                R.string.alerts_sent_permission_granted else R.string.alerts_sent_permission_missing)
 +            val roles = if (Build.VERSION.SDK_INT >= 29) getSystemService(RoleManager::class.java) else null
 +            callPermissionStatus.setText(when {
 +                Build.VERSION.SDK_INT < 29 || roles?.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING) != true ->
@@ -625,7 +763,9 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +        }
 +        fun toggle(text: Int, key: String) = Switch(this).apply {
 +            setText(text)
-+            isChecked = settings.getBoolean(key, false)
++            val existingOwner = settings.getString(AccountAlerts.OWNER, "").orEmpty()
++            isChecked = (existingOwner.isEmpty() || AccountAlerts.active(this@AlertSettingsActivity) != null) &&
++                settings.getBoolean(key, false)
 +            form.addView(this)
 +        }
 +        fun field(text: Int, key: String, multiline: Boolean = false) = EditText(this).apply field@{
@@ -642,6 +782,8 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +            form.addView(this)
 +        }
 +        label(R.string.alerts_title)
++        label(R.string.alerts_account_description)
++        val manualStart = form.childCount
 +        label(R.string.alerts_description)
 +        val key = field(R.string.alerts_pairing_key, RemoteAlerts.KEY).apply {
 +            transformationMethod = PasswordTransformationMethod.getInstance()
@@ -666,6 +808,16 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +            if (text.isEmpty()) setText(RemoteAlerts.server(this@AlertSettingsActivity))
 +        }
 +        val backup = field(R.string.care_backup_server, RemoteAlerts.BACKUP)
++        val manualEnd = form.childCount
++        (manualStart until manualEnd).forEach { form.getChildAt(it).visibility = android.view.View.GONE }
++        var manualVisible = false
++        button(R.string.alerts_manual_care) {
++            manualVisible = !manualVisible
++            (manualStart until manualEnd).forEach {
++                form.getChildAt(it).visibility = if (manualVisible) android.view.View.VISIBLE else android.view.View.GONE
++            }
++            if (!manualVisible) hidePairingKey()
++        }
 +        val receive = toggle(R.string.alerts_receive, RemoteAlerts.RECEIVE)
 +        fun heading(text: Int) = TextView(this).apply {
 +            setText(text)
@@ -687,6 +839,12 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +                requestPermissions.launch(arrayOf(Manifest.permission.RECEIVE_SMS))
 +            }
 +        }
++        sentPermissionStatus = permissionStatus()
++        button(R.string.alerts_authorize_sent_sms) {
++            if (!hasPermission(Manifest.permission.READ_SMS)) {
++                requestPermissions.launch(arrayOf(Manifest.permission.READ_SMS))
++            }
++        }
 +        callPermissionStatus = permissionStatus()
 +        button(R.string.alerts_authorize_calls, action = ::requestCallRole)
 +        button(R.string.alerts_allow_contacts) {
@@ -702,19 +860,30 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +        val preview = toggle(R.string.alerts_sms_preview, RemoteAlerts.PREVIEW)
 +        val senders = AlertFilterEditor(this, form, R.string.alerts_filter_sms, settings.getString(RemoteAlerts.SENDERS, "").orEmpty())
 +        val phrase = field(R.string.alerts_phrase, RemoteAlerts.CONTAINS)
++        val sentSms = toggle(R.string.alerts_send_sent_sms, RemoteAlerts.SENT_SMS)
++        val recipients = AlertFilterEditor(this, form, R.string.alerts_filter_sent,
++            settings.getString(RemoteAlerts.SENT_RECIPIENTS, "").orEmpty(), phone = true)
 +        heading(R.string.alerts_call_section)
 +        val calls = toggle(R.string.alerts_send_calls, RemoteAlerts.CALL)
 +        val numbers = AlertFilterEditor(this, form, R.string.alerts_filter_calls,
 +            settings.getString(RemoteAlerts.NUMBERS, "").orEmpty(), phone = true)
++        val outgoing = toggle(R.string.alerts_send_outgoing_call, RemoteAlerts.OUTGOING_CALL)
++        val outbound = AlertFilterEditor(this, form, R.string.alerts_filter_outgoing,
++            settings.getString(RemoteAlerts.OUTGOING_NUMBERS, "").orEmpty(), phone = true)
 +        button(R.string.assist_save_account, primary = true) {
++            val session = AccountAlerts.session(this)
++            val notices = receive.isChecked || sms.isChecked || calls.isChecked || sentSms.isChecked || outgoing.isChecked
 +            val secret = key.text.toString().trim().lowercase(Locale.ROOT)
 +            val server = RelayLogin.resolveServer(host.text.toString())
-+            if ((receive.isChecked || sms.isChecked || calls.isChecked || secret.isNotEmpty()) && !RemoteAlerts.validKey(secret)) {
++            if (session == null && (sentSms.isChecked || outgoing.isChecked || notices && !RemoteAlerts.validKey(secret))) {
++                Toast.makeText(this, R.string.alerts_sign_in_required, Toast.LENGTH_LONG).show()
++                return@button
++            }
++            if (secret.isNotEmpty() && !RemoteAlerts.validKey(secret)) {
 +                key.error = getString(R.string.alerts_invalid_key)
 +                return@button
 +            }
-+            if (server.isNotEmpty() && !RelayLogin.validServer(server) || server.isEmpty() &&
-+                (receive.isChecked || sms.isChecked || calls.isChecked)) {
++            if (server.isNotEmpty() && !RelayLogin.validServer(server) || server.isEmpty() && secret.isNotEmpty()) {
 +                host.error = getString(R.string.assist_bad_server)
 +                return@button
 +            }
@@ -728,8 +897,16 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +                .putBoolean(RemoteAlerts.RECEIVE, receive.isChecked).putBoolean(RemoteAlerts.SMS, sms.isChecked)
 +                .putBoolean(RemoteAlerts.LISTENER, fallback.isChecked).putBoolean(RemoteAlerts.PREVIEW, preview.isChecked)
 +                .putBoolean(RemoteAlerts.CALL, calls.isChecked)
++                .putBoolean(RemoteAlerts.SENT_SMS, sentSms.isChecked)
++                .putBoolean(RemoteAlerts.OUTGOING_CALL, outgoing.isChecked)
++                .putString(RemoteAlerts.SENT_RECIPIENTS, recipients.value)
++                .putString(RemoteAlerts.OUTGOING_NUMBERS, outbound.value)
 +                .putString(RemoteAlerts.SENDERS, senders.value).putString(RemoteAlerts.CONTAINS, phrase.text.toString())
 +                .putString(RemoteAlerts.NUMBERS, numbers.value)
++            if (session != null) {
++                if (settings.getString(AccountAlerts.OWNER, "") != session.owner) edit.remove("seen")
++                edit.putString(AccountAlerts.OWNER, session.owner)
++            }
 +            if (settings.getString(RemoteAlerts.KEY, "") != secret || RemoteAlerts.server(this) != server ||
 +                settings.getString(RemoteAlerts.BACKUP, "").orEmpty() != spare) {
 +                edit.remove("seen").remove(RemoteAlerts.COMMANDS)
@@ -742,7 +919,8 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +                if (sms.isChecked && checkSelfPermission(Manifest.permission.RECEIVE_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
 +                    add(Manifest.permission.RECEIVE_SMS)
 +                }
-+                if ((receive.isChecked || sms.isChecked || calls.isChecked) && Build.VERSION.SDK_INT >= 33 &&
++                if (sentSms.isChecked && !hasPermission(Manifest.permission.READ_SMS)) add(Manifest.permission.READ_SMS)
++                if (notices && Build.VERSION.SDK_INT >= 33 &&
 +                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
 +                    add(Manifest.permission.POST_NOTIFICATIONS)
 +                }
@@ -750,16 +928,25 @@ index 0000000000000000000000000000000000000000..8bf67c31278d50797e790e7f16a72ad6
 +            if (needed.isNotEmpty()) requestPermissions.launch(needed.toTypedArray())
 +            else runCatching { AlertDeliveryService.update(this) }
 +            hidePairingKey()
-+            Toast.makeText(this, R.string.alerts_saved, Toast.LENGTH_SHORT).show()
++            if (session != null && notices) lifecycleScope.launch {
++                try {
++                    withContext(Dispatchers.IO) { AccountAlerts.key(session) }
++                    Toast.makeText(this@AlertSettingsActivity, R.string.alerts_saved, Toast.LENGTH_SHORT).show()
++                } catch (e: CancellationException) {
++                    throw e
++                } catch (_: Exception) {
++                    Toast.makeText(this@AlertSettingsActivity, R.string.alerts_account_unavailable, Toast.LENGTH_LONG).show()
++                }
++            } else Toast.makeText(this, R.string.alerts_saved, Toast.LENGTH_SHORT).show()
 +        }
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/AlertSources.kt b/app/src/main/java/com/scrcpy/remote/alerts/AlertSources.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..7cd74f391a707d17c403dd178e52a0ed847f19ed
+index 0000000000000000000000000000000000000000..cf5c51306f004a0a5118a496f2ac3c0173bcc084
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/AlertSources.kt
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,66 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -811,11 +998,18 @@ index 0000000000000000000000000000000000000000..7cd74f391a707d17c403dd178e52a0ed
 +
 +class AlertCallScreening : CallScreeningService() {
 +    override fun onScreenCall(details: Call.Details) {
-+        if (Build.VERSION.SDK_INT < 29 || details.callDirection != Call.Details.DIRECTION_INCOMING) return
-+        respondToCall(details, CallResponse.Builder().build())
-+        val number = details.handle?.schemeSpecificPart ?: return
-+        if (RemoteAlerts.prefs(this).getBoolean(RemoteAlerts.CALL, false)) {
-+            RemoteAlerts.enqueue(this, RemoteAlerts.CALL, number)
++        if (Build.VERSION.SDK_INT < 29) return
++        val type = when (details.callDirection) {
++            Call.Details.DIRECTION_INCOMING -> {
++                respondToCall(details, CallResponse.Builder().build())
++                RemoteAlerts.CALL
++            }
++            Call.Details.DIRECTION_OUTGOING -> RemoteAlerts.OUTGOING_CALL
++            else -> return
++        }
++        val number = details.handle?.takeIf { it.scheme == "tel" }?.schemeSpecificPart ?: return
++        if (RemoteAlerts.prefs(this).getBoolean(type, false)) {
++            RemoteAlerts.enqueue(this, type, number)
 +        }
 +    }
 +}
@@ -2394,10 +2588,10 @@ index 0000000000000000000000000000000000000000..281f0f6c56cdef9c2a064010f6350755
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..43b874f6b250e5fca8180eaa381313d5363bbd64
+index 0000000000000000000000000000000000000000..6567171b0162cc9bdd29b03cec65adc424029283
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/RemoteAlerts.kt
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,257 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.app.Notification
@@ -2424,6 +2618,10 @@ index 0000000000000000000000000000000000000000..43b874f6b250e5fca8180eaa381313d5
 +internal object RemoteAlerts {
 +    const val SMS = "sms"
 +    const val CALL = "call"
++    const val SENT_SMS = "sent_sms"
++    const val OUTGOING_CALL = "outgoing_call"
++    const val SENT_RECIPIENTS = "sent_recipients"
++    const val OUTGOING_NUMBERS = "outgoing_numbers"
 +    const val KEY = "key"
 +    const val RECEIVE = "receive"
 +    const val LISTENER = "listener"
@@ -2529,30 +2727,43 @@ index 0000000000000000000000000000000000000000..43b874f6b250e5fca8180eaa381313d5
 +
 +    private fun send(context: Context, type: String, sender: String, body: String) {
 +        val settings = prefs(context)
-+        if (!permissions(context) || type !in listOf(SMS, CALL) || !settings.getBoolean(type, false)) return
-+        val key = settings.getString(KEY, "").orEmpty()
-+        if (!validKey(key)) return
-+        if (!allowed(sender, settings.getString(if (type == SMS) SENDERS else NUMBERS, "").orEmpty())) return
++        if (!permissions(context) || !settings.getBoolean(type, false)) return
++        val filter = when (type) {
++            SMS -> SENDERS
++            CALL -> NUMBERS
++            SENT_SMS -> SENT_RECIPIENTS
++            OUTGOING_CALL -> OUTGOING_NUMBERS
++            else -> return
++        }
++        val account = AccountAlerts.active(context)
++        val legacy = settings.getString(AccountAlerts.OWNER, "").isNullOrBlank() && type in listOf(SMS, CALL)
++        if (account == null && !legacy) return
++        val key = if (account != null) AccountAlerts.key(account) else settings.getString(KEY, "").orEmpty()
++        if (!validKey(key) || !allowed(sender, settings.getString(filter, "").orEmpty())) return
 +        val phrase = settings.getString(CONTAINS, "").orEmpty().trim()
 +        if (type == SMS && phrase.isNotEmpty() && !body.contains(phrase, ignoreCase = true)) return
 +
-+        val namedSender = if (type == CALL) findContact(context, sender) else sender
++        val namedSender = if (type == CALL || type == OUTGOING_CALL) findContact(context, sender) else sender
 +        val disclose = type == SMS && settings.getBoolean(PREVIEW, false) && canPreviewSms(body)
 +        val event = JSONObject().put("type", type).put("sender", namedSender.take(70))
 +            .put("source", Build.MODEL.take(48)).put("body", if (disclose) body.take(420) else "")
-+            .put("time", System.currentTimeMillis())
-+        publish(key, servers(context), event)
++            .put("time", System.currentTimeMillis()).put("requester", CareSettings.localId(context))
++        if (account != null) {
++            if (AccountAlerts.active(context) == account && settings.getBoolean(type, false)) {
++                publish(key, listOf(account.host), event, account.token)
++            }
++        } else publish(key, servers(context), event)
 +    }
 +
-+    private fun publish(key: String, hosts: List<String>, event: JSONObject) {
++    private fun publish(key: String, hosts: List<String>, event: JSONObject, token: String = "") {
 +        val id = UUID.randomUUID().toString().replace("-", "")
 +        val nonce = ByteArray(12).apply(random::nextBytes)
 +        val box = nonce + crypt(Cipher.ENCRYPT_MODE, key, id, nonce, event.toString().toByteArray(Charsets.UTF_8))
 +        val packet = JSONObject().put("id", id)
 +            .put("box", Base64.encodeToString(box, Base64.URL_SAFE or Base64.NO_WRAP))
 +        for (host in hosts) {
-+            if (runCatching { RelayLogin.request(host, "alerts/publish", packet,
-+                    digest("relay", key).toHex(), timeoutMs = 3_000) }.isSuccess) return
++            if (runCatching { RelayLogin.request(host, if (token.isEmpty()) "alerts/publish" else "account-alerts/publish",
++                    packet, token.ifEmpty { digest("relay", key).toHex() }, timeoutMs = 3_000) }.isSuccess) return
 +        }
 +    }
 +
@@ -2567,8 +2778,9 @@ index 0000000000000000000000000000000000000000..43b874f6b250e5fca8180eaa381313d5
 +        }.getOrNull()?.let { "$it ($number)" } ?: number
 +    }
 +
-+    fun poll(context: Context, key: String, host: String, seen: MutableSet<String>) {
-+        val response = RelayLogin.request(host, "alerts/poll", JSONObject(), digest("relay", key).toHex(), timeoutMs = 3_500)
++    fun poll(context: Context, key: String, host: String, seen: MutableSet<String>, account: AccountAlerts.Session? = null) {
++        val response = RelayLogin.request(host, if (account == null) "alerts/poll" else "account-alerts/poll",
++            JSONObject(), account?.token ?: digest("relay", key).toHex(), timeoutMs = 3_500)
 +        val events = response.getJSONArray("events")
 +        for (index in 0 until events.length()) {
 +            val item = events.getJSONObject(index)
@@ -2580,10 +2792,17 @@ index 0000000000000000000000000000000000000000..43b874f6b250e5fca8180eaa381313d5
 +                JSONObject(clear.toString(Charsets.UTF_8))
 +            }.getOrNull() ?: continue
 +            val settings = prefs(context)
-+            if (settings.getString(KEY, "") != key || host !in servers(context)) return
++            if (account == null && (settings.getString(KEY, "") != key || host !in servers(context))) return
++            if (account != null && AccountAlerts.active(context) != account) return
 +            val age = System.currentTimeMillis() - event.optLong("time")
 +            val type = event.optString("type")
-+            if (type == MESSAGE || type == RING || type == VOICE || type == CareHistory.REQUEST) {
++            if (account != null) {
++                if (type in listOf(SMS, CALL, SENT_SMS, OUTGOING_CALL) &&
++                    event.optString("requester") != CareSettings.localId(context) &&
++                    age in -30_000L..180_000L && settings.getBoolean(RECEIVE, false)) {
++                    notify(context, id, event, age > 30_000L)
++                }
++            } else if (type == MESSAGE || type == RING || type == VOICE || type == CareHistory.REQUEST) {
 +                if (age in -15_000L..30_000L && settings.getBoolean(COMMANDS, false) &&
 +                    event.optString("requester").isNotBlank() && event.optString("requester") != CareSettings.localId(context)) {
 +                    when (type) {
@@ -2602,12 +2821,14 @@ index 0000000000000000000000000000000000000000..43b874f6b250e5fca8180eaa381313d5
 +
 +    private fun notify(context: Context, id: String, event: JSONObject, late: Boolean) {
 +        val channel = when (event.getString("type")) {
-+            SMS -> CHANNEL_SMS
-+            CALL -> CHANNEL_CALL
++            SMS, SENT_SMS -> CHANNEL_SMS
++            CALL, OUTGOING_CALL -> CHANNEL_CALL
 +            AREA, APP, CareHistory.RESULT -> "alert_care"
 +            else -> return
 +        }
 +        val title = context.getString(when {
++            event.optString("type") == SENT_SMS -> R.string.alerts_sent_sms
++            event.optString("type") == OUTGOING_CALL -> R.string.alerts_outgoing_call
 +            late -> R.string.alerts_delayed
 +            channel == CHANNEL_SMS -> R.string.alerts_received_sms
 +            channel == "alert_care" -> R.string.care_title
@@ -4338,10 +4559,10 @@ index 0000000000000000000000000000000000000000..a84fd3b79abe365cf2acd3513a92f714
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..2a5582ba7836eeb376630d7b0a0dfd535280a65b
+index 0000000000000000000000000000000000000000..27d92cffce62a8491c44c6e08daaee029b215fb7
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/AssistLauncherActivity.kt
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,108 @@
 +package com.scrcpy.remote.ui
 +
 +import android.content.Intent
@@ -4375,6 +4596,7 @@ index 0000000000000000000000000000000000000000..2a5582ba7836eeb376630d7b0a0dfd53
 +
 +    override fun onCreate(savedInstanceState: Bundle?) {
 +        super.onCreate(savedInstanceState)
++        runCatching { com.scrcpy.remote.alerts.AlertDeliveryService.update(this) }
 +        val login = getSharedPreferences("relay_login", MODE_PRIVATE)
 +        val home = AssistHome.saved(login)
 +        val lock = AppLock(this).mode
@@ -5374,10 +5596,10 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..df969c56ca33feb3c36792988e5b1900793fefa7
+index 0000000000000000000000000000000000000000..f5e261c35ccd747d568947bf1bc0136cec02e3dd
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1434 @@
+@@ -0,0 +1,1437 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -5789,6 +6011,7 @@ index 0000000000000000000000000000000000000000..df969c56ca33feb3c36792988e5b1900
 +            }
 +            edit.putBoolean("receiveRole", role == AssistRole.DEVICE).apply()
 +            passwordInput.setText("")
++            runCatching { com.scrcpy.remote.alerts.AlertDeliveryService.update(this) }
 +            if (operatorGrant != null) showDevices(operatorGrant)
 +            loadInventory()
 +        }
@@ -5803,6 +6026,8 @@ index 0000000000000000000000000000000000000000..df969c56ca33feb3c36792988e5b1900
 +        inventoryState.setText(R.string.assist_inventory_loading)
 +        login.edit().remove("server.DEVICE").remove("server.OPERATOR")
 +            .remove("token").remove("admin").remove("operatorIdentity").apply()
++        com.scrcpy.remote.alerts.AccountAlerts.clear()
++        runCatching { com.scrcpy.remote.alerts.AlertDeliveryService.update(this) }
 +        loadRole()
 +    }
 +
@@ -6908,10 +7133,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..9a754ff75c15ae35cc80574ea57528d91c7201cf
+index 0000000000000000000000000000000000000000..b5d8361ed281c958b7749c88b75117be8b5016df
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,340 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -7217,14 +7442,14 @@ index 0000000000000000000000000000000000000000..9a754ff75c15ae35cc80574ea57528d9
 +    <string name="assist_server_tailscale">Tailscale · Oracle A1 Hop</string>
 +    <string name="alerts_permissions_heading">Permisos de este dispositivo</string>
 +    <string name="alerts_authorize_sms">Autorizar SMS entrantes</string>
-+    <string name="alerts_authorize_calls">Autorizar números de llamadas entrantes</string>
++    <string name="alerts_authorize_calls">Autorizar identificación de llamadas</string>
 +    <string name="alerts_sms_permission_granted">Permiso de SMS entrantes concedido</string>
 +    <string name="alerts_sms_permission_missing">Falta conceder el permiso de SMS entrantes</string>
 +    <string name="alerts_call_permission_missing">Falta autorizar la identificación de llamadas</string>
 +    <string name="alerts_call_permission_contacts">Identificación de llamadas autorizada, incluidos contactos</string>
 +    <string name="alerts_call_permission_unknown_only">Identificación autorizada solo para números sin agendar</string>
 +    <string name="alerts_sms_section">Reenvío automático de SMS</string>
-+    <string name="alerts_call_section">Avisos de llamadas entrantes</string>
++    <string name="alerts_call_section">Avisos de llamadas</string>
 +    <string name="alerts_filter_sms">Filtrar remitentes SMS</string>
 +    <string name="alerts_filter_calls">Filtrar números de llamada</string>
 +    <string name="alerts_filter_all">Todos, sin filtro de número o remitente</string>
@@ -7238,6 +7463,19 @@ index 0000000000000000000000000000000000000000..9a754ff75c15ae35cc80574ea57528d9
 +    </plurals>
 +    <string name="assist_remember_session">Recordar mi sesión</string>
 +    <string name="assist_sign_out_confirm">Se cerrará la sesión en este dispositivo y se detendrá su disponibilidad para recibir asistencia.</string>
++    <string name="alerts_account_description">Los avisos de llamadas y SMS se comparten entre los dispositivos de tu misma cuenta. Elegí qué compartir en este teléfono.</string>
++    <string name="alerts_manual_care">Vinculación de Cuidado (opcional)</string>
++    <string name="alerts_authorize_sent_sms">Autorizar lectura de SMS enviados</string>
++    <string name="alerts_sent_permission_granted">Permiso de lectura de SMS concedido</string>
++    <string name="alerts_sent_permission_missing">Falta permitir la lectura de SMS para avisar de los enviados.</string>
++    <string name="alerts_send_sent_sms">Avisar de SMS enviados (solo destinatario)</string>
++    <string name="alerts_send_outgoing_call">Avisar de llamadas salientes</string>
++    <string name="alerts_filter_sent">Filtrar destinatarios de SMS enviados</string>
++    <string name="alerts_filter_outgoing">Filtrar números de llamadas salientes</string>
++    <string name="alerts_sent_sms">SMS enviado</string>
++    <string name="alerts_outgoing_call">Llamada saliente</string>
++    <string name="alerts_sign_in_required">Iniciá sesión para compartir avisos con tus dispositivos.</string>
++    <string name="alerts_account_unavailable">Configuración guardada. No se pudo activar el canal de la cuenta. Comprobá la conexión o actualizá el relay.</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699c463bef82d44bd5fa28efeae3e8ca0a68..2d77dc895949f5a51f03795f8d49345f315c777a 100644

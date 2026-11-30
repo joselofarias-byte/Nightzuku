@@ -1,4 +1,4 @@
-# JolufaSoft Remote 0.9.11-beta
+# JolufaSoft Remote 0.9.12-beta
 
 Iniciá sesión una vez para abrir el inventario de dispositivos. Una cuenta con ambos permisos puede controlar dispositivos y activar la asistencia en el propio equipo durante la misma sesión. Oracle · JolufaSoft se selecciona en una instalación nueva y Tailscale · Oracle A1 Hop también aparece en el selector. Las direcciones predeterminadas se pueden sustituir al compilar.
 
@@ -18,6 +18,12 @@ con la llave privada de cada instalación. Los puertos internos de ADB y del rel
 Los servidores se agregan en Configuración de servidores. En Avisos entre teléfonos se configura el servidor principal y, opcionalmente, un respaldo.
 
 El respaldo **Tailscale · Oracle A1 Hop** usa la ruta privada del mismo Oracle. Un VPS independiente se añade por dominio una vez que tiene su propio relay operativo y cuentas configuradas.
+
+## Avisos de teléfono en la misma cuenta
+
+Los dos equipos deben entrar con la misma cuenta y usar un relay actualizado. En el equipo que publica, elegí las direcciones que querés compartir y aceptá los permisos de Android. En el otro activá **Recibir avisos emergentes**. Los avisos telefónicos de la cuenta no requieren el código de Cuidado. El canal usa la sesión autenticada y una clave de cifrado administrada por el relay. El acceso queda limitado a esa cuenta.
+
+Los SMS enviados notifican el destinatario, sin leer el texto ni reenviar el historial. La función depende de que Android permita el permiso de lectura, y cubre SMS del proveedor de telefonía. No abarca RCS ni mensajería de otras aplicaciones. Las llamadas salientes se pueden filtrar independientemente de las entrantes.
 
 ## Oracle
 

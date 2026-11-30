@@ -255,12 +255,43 @@ class Relay:
         self.commit()
         return 200, {"permissions": grants} if unified else grants[roles[0]]
 
+    def account_alert(self, path, token, data):
+        if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", token):
+            return 403, {}
+        digest = hashlib.sha256(token[7:].encode()).hexdigest()
+        operator = next((r for r in self.state["operators"].values()
+                         if hmac.compare_digest(digest, r["token"])), None)
+        if operator is None:
+            identity = self.device_identity(token)
+            if identity is None:
+                return 403, {}
+            username = self.state["devices"][identity]["account"]
+        else:
+            username = operator["account"]
+        if not self.accounts.get(username, {}).get("enabled"):
+            return 403, {}
+        keys = self.state.setdefault("accountAlertKeys", {})
+        key = keys.get(username)
+        if path == "/account-alerts/key":
+            if key is None:
+                key = secrets.token_hex(32)
+                keys[username] = key
+                self.commit()
+            return 200, {"key": key}
+        if key is None:
+            return 404, {}
+        channel = hashlib.sha256(("jremote-account-alerts-v1:" + key).encode()).digest()
+        return self.alert_queue(channel, path.endswith("/poll"), data)
+
     def alert(self, path, token, data):
         # The capability is independent of login and ADB. It is derived from the
         # device pairing secret with a different label than the encryption key.
         if not re.fullmatch(r"Bearer [a-f0-9]{64}", token):
             return 403, {}
         channel = hashlib.sha256(token[7:].encode()).digest()
+        return self.alert_queue(channel, path == "/alerts/poll", data)
+
+    def alert_queue(self, channel, polling, data):
         now = time.monotonic()
         for key in list(self.alerts):
             records = self.alerts[key]
@@ -269,7 +300,7 @@ class Relay:
                     del records[event_id]
             if not records:
                 del self.alerts[key]
-        if path == "/alerts/poll":
+        if polling:
             return 200, {"events": [
                 {"id": event_id, "box": box}
                 for event_id, (_, box) in self.alerts.get(channel, {}).items()
@@ -376,6 +407,7 @@ class Relay:
         return 200, {}
 
     def revoke(self, username):
+        self.state.get("accountAlertKeys", {}).pop(username, None)
         operators = self.state["operators"]
         for key in [key for key, rec in operators.items() if rec["account"] == username]:
             del operators[key]
@@ -398,7 +430,7 @@ class Handler(BaseHTTPRequestHandler):
         status = 400
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = 12_000 if path == "/alerts/publish" else 4096
+            limit = 12_000 if path in ("/alerts/publish", "/account-alerts/publish") else 4096
             if 0 < size <= limit:
                 data = json.loads(self.rfile.read(size))
                 if isinstance(data, dict):
@@ -409,6 +441,10 @@ class Handler(BaseHTTPRequestHandler):
                             status, payload = self.server.relay.device_inventory(self.headers.get("Authorization", ""))
                         elif path == "/devices/heartbeat":
                             status, payload = self.server.relay.heartbeat(self.headers.get("Authorization", ""), data)
+                        elif path in ("/account-alerts/key", "/account-alerts/publish", "/account-alerts/poll"):
+                            status, payload = self.server.relay.account_alert(
+                                path, self.headers.get("Authorization", ""), data
+                            )
                         elif path in ("/alerts/publish", "/alerts/poll"):
                             status, payload = self.server.relay.alert(path, self.headers.get("Authorization", ""), data)
                         elif path in (
