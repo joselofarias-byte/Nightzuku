@@ -152,6 +152,12 @@ text_size = "Agrandar los controles de asistencia"
 tap("Autorizar todo")
 for permission in permissions:
     assert wait_for(permission, exact=True).get("checked") == "true"
+tap("Solo asistencia remota")
+assert wait_for(permissions[0], exact=True).get("checked") == "true"
+for permission in permissions[1:]:
+    assert wait_for(permission, exact=True).get("checked") == "false"
+assert wait_for(text_size, exact=True).get("checked") == "true"
+shot("27-solo-asistencia-remota", "Solo asistencia remota")
 tap("Negar todo")
 for permission in permissions:
     assert wait_for(permission, exact=True).get("checked") == "false"
