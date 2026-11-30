@@ -6,19 +6,20 @@ src="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 config=/etc/jremote-login
 state=/var/lib/jremote-login
 archive=/var/backups/jremote-login
-dropin=/etc/systemd/system/jremote-login.service.d/20-jremote-smtp.conf
+unit_dropins=/etc/systemd/system/jremote-login.service.d
 mail="$config/smtp.env"
+auto_dropin="$unit_dropins/21-jremote-mail-auto.conf"
+cf_credential="$config/cloudflare-email.token"
 
 usage() {
     cat <<'USAGE'
 sudo bash update-relay-015.sh
 sudo bash update-relay-015.sh --correo
-sudo bash update-relay-015.sh --correo HOST PUERTO REMITENTE USUARIO
 sudo bash update-relay-015.sh --estado
 sudo bash update-relay-015.sh --revertir RUTA_DEL_RESPALDO
 
-PUERTO puede ser 587 (STARTTLS) o 465 (TLS). Con USUARIO vacío, usa el
-servidor SMTP con TLS y sin autenticar. La contraseña se lee por terminal.
+La instalación detecta una salida de correo existente en el VPS.
+--correo vuelve a detectar la salida, sin solicitar datos ni enviar mensajes.
 USAGE
 }
 
@@ -55,10 +56,53 @@ restore_code() {
     if [[ -f "$backup/relay-wss.py" ]]; then
         install -m 0644 "$backup/relay-wss.py" "$config/relay-wss.py"
     fi
+    if [[ -f "$backup/mail-auto.conf" ]]; then
+        install -m 0644 "$backup/mail-auto.conf" "$auto_dropin"
+    elif [[ -f "$backup/mail-auto-absent" ]]; then
+        rm -f -- "$auto_dropin"
+    fi
+    systemctl daemon-reload
     systemctl restart jremote-login.service
     if systemctl cat jremote-wss.service >/dev/null 2>&1; then
         systemctl restart jremote-wss.service
     fi
+}
+
+report_mail_missing() {
+    printf '%s\n' 'Correo de salida pendiente. El VPS no expone una configuración SMTP de JolufaSoft, una credencial de Cloudflare Email Sending ni un Postfix con relay saliente comprobable.' >&2
+}
+
+configure_mail() {
+    local settings label relay_host
+    if [[ -s "$mail" ]] && grep -Eq '^[[:space:]]*JREMOTE_SMTP_HOST=.+$' "$mail" &&
+        grep -Eq '^[[:space:]]*JREMOTE_SMTP_FROM=.+$' "$mail"; then
+        settings="EnvironmentFile=$mail"
+        label='Configuración SMTP de JolufaSoft existente'
+    elif [[ -f "$cf_credential" && ! -L "$cf_credential" && -s "$cf_credential" &&
+        $(stat -c '%u:%a' -- "$cf_credential") == 0:600 ]] &&
+        grep -q '[^[:space:]]' "$cf_credential"; then
+        settings="LoadCredential=cloudflare-email.token:$cf_credential"
+        label='Cloudflare Email Sending'
+    elif command -v postconf >/dev/null &&
+        systemctl is-active --quiet postfix.service &&
+        relay_host=$(postconf -h relayhost 2>/dev/null) &&
+        [[ -n "$relay_host" ]] &&
+        /usr/bin/python3 -c 'import smtplib; s=smtplib.SMTP("127.0.0.1",25,timeout=3); raise SystemExit(s.ehlo()[0] != 250)' >/dev/null 2>&1; then
+        settings='Environment=JREMOTE_MAIL_LOCAL=1'
+        label='Postfix local con relay saliente'
+    else
+        return 1
+    fi
+    install -d -m 0755 "$(dirname -- "$auto_dropin")" || return 2
+    local stage
+    stage=$(mktemp "$(dirname -- "$auto_dropin")/.mail.XXXXXXXX") || return 2
+    if ! printf '[Service]\n%s\n' "$settings" > "$stage" ||
+        ! chmod 0644 "$stage" ||
+        ! mv -f -- "$stage" "$auto_dropin"; then
+        rm -f -- "$stage"
+        return 2
+    fi
+    printf 'Salida configurada mediante %s. La entrega se comprueba al pedir un código.\n' "$label"
 }
 
 case "${1:-}" in
@@ -73,53 +117,15 @@ case "${1:-}" in
         exit 0
         ;;
     --correo)
-        if [[ $# -eq 1 ]]; then
-            [[ -t 0 ]]
-            read -erp "Servidor SMTP: " smtp_host
-            read -erp "Puerto SMTP [587]: " smtp_port
-            read -erp "Remitente [registro@jolufasoft.com]: " smtp_sender
-            smtp_sender=${smtp_sender:-registro@jolufasoft.com}
-            read -erp "Usuario SMTP [$smtp_sender, o - sin autenticación]: " smtp_user
-            smtp_user=${smtp_user:-"$smtp_sender"}
-            [[ "$smtp_user" != - ]] || smtp_user=
-            set -- --correo "$smtp_host" "${smtp_port:-587}" "$smtp_sender" "$smtp_user"
-        fi
-        [[ $# -eq 5 && "$2" =~ ^[A-Za-z0-9.-]+$ && ( "$3" == 587 || "$3" == 465 ) ]]
-        [[ "$4" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]
-        [[ ! "$5" =~ [[:cntrl:]] ]]
-        smtp_password=
-        if [[ -n "$5" ]]; then
-            [[ -t 0 ]]
-            read -rsp "Contraseña SMTP: " smtp_password
-            printf '\n'
-            [[ -n "$smtp_password" && ! "$smtp_password" =~ [[:cntrl:]] ]]
-        fi
-        install -d -m 0755 "$(dirname -- "$dropin")"
-        temp_mail=$(mktemp "$config/.smtp.XXXXXXXX")
-        trap 'rm -f -- "$temp_mail"' EXIT
-        put_env() {
-            local value=$2
-            value=${value//\\/\\\\}
-            value=${value//\"/\\\"}
-            value=${value//\$/\\$}
-            value=${value//\`/\\\`}
-            printf '%s="%s"\n' "$1" "$value"
+        [[ $# -eq 1 ]]
+        configure_mail || {
+            result=$?
+            if [[ "$result" == 1 ]]; then report_mail_missing; exit 3; fi
+            exit "$result"
         }
-        {
-            put_env JREMOTE_SMTP_HOST "$2"
-            put_env JREMOTE_SMTP_PORT "$3"
-            put_env JREMOTE_SMTP_FROM "$4"
-            put_env JREMOTE_SMTP_USER "$5"
-            put_env JREMOTE_SMTP_PASSWORD "$smtp_password"
-        } >"$temp_mail"
-        unset smtp_password
-        install -m 0600 "$temp_mail" "$mail"
-        printf '[Service]\nEnvironmentFile=%s\n' "$mail" >"$dropin"
-        chmod 0644 "$dropin"
         systemctl daemon-reload
         systemctl restart jremote-login.service jremote-wss.service
         probe
-        printf 'SMTP configurado. Solicitá un código desde la APK para comprobar la entrega real.\n'
         exit 0
         ;;
     "")
@@ -148,6 +154,11 @@ PY
 install -d -m 0700 "$archive"
 backup=$(mktemp -d "$archive/pre-0.9.15-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
 install -m 0600 "$config/relay-login.py" "$config/relay-wss.py" "$state/state.json" "$backup/"
+if [[ -f "$auto_dropin" ]]; then
+    install -m 0600 "$auto_dropin" "$backup/mail-auto.conf"
+else
+    touch "$backup/mail-auto-absent"
+fi
 printf 'Respaldo previo al cambio: %s\n' "$backup"
 rollback_on_error() {
     local code=$?
@@ -158,6 +169,14 @@ rollback_on_error() {
 }
 trap rollback_on_error ERR
 install -m 0644 "$src/relay-login.py" "$src/relay-wss.py" "$config/"
+mail_status=0
+configure_mail || mail_status=$?
+if [[ "$mail_status" == 1 ]]; then
+    report_mail_missing
+elif [[ "$mail_status" != 0 ]]; then
+    false
+fi
+systemctl daemon-reload
 systemctl restart jremote-login.service jremote-wss.service
 probe
 trap - ERR

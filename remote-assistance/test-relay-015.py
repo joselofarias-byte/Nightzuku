@@ -171,5 +171,44 @@ class Integration(unittest.TestCase):
             self.call("connect", {"id": identity, "websocket": True}, operator, 404)
 
 
+class MailTransport(unittest.TestCase):
+    def test_configured_smtp_reuses_sender_and_upgrades_to_tls(self):
+        settings = {"JREMOTE_SMTP_HOST": "mail.example", "JREMOTE_SMTP_FROM": "robot@example.com",
+                    "JREMOTE_SMTP_USER": "mailer", "JREMOTE_SMTP_PASSWORD": "test-only"}
+        with patch.dict(os.environ, settings, clear=True), patch.object(relay.smtplib, "SMTP") as factory:
+            client = factory.return_value
+            relay.send_verification("recipient@example.com", "01234567")
+            factory.assert_called_once_with("mail.example", 587, timeout=7)
+            client.starttls.assert_called_once()
+            client.login.assert_called_once_with("mailer", "test-only")
+            message = client.send_message.call_args.args[0]
+            self.assertEqual(message["From"], "robot@example.com")
+
+    def test_cloudflare_uses_managed_credential_and_tls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "cloudflare-email.token").write_text("test-only\n")
+            with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": directory}, clear=True), \
+                    patch.object(relay.smtplib, "SMTP_SSL") as factory:
+                client = factory.return_value
+                relay.send_verification("recipient@example.com", "01234567")
+                self.assertEqual(factory.call_args.args, ("smtp.mx.cloudflare.net", 465))
+                client.login.assert_called_once_with("api_token", "test-only")
+                message = client.send_message.call_args.args[0]
+                self.assertEqual(message["From"], "registro@jolufasoft.com")
+                self.assertIn("01234567", message.get_content())
+
+    def test_local_postfix_uses_fixed_loopback_endpoint(self):
+        with patch.dict(os.environ, {"JREMOTE_MAIL_LOCAL": "1"}, clear=True), \
+                patch.object(relay.smtplib, "SMTP") as factory:
+            relay.send_verification("recipient@example.com", "01234567")
+            factory.assert_called_once_with("127.0.0.1", 25, timeout=7)
+
+    def test_missing_transport_stops_before_sending(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(relay.mail_transport())
+            with self.assertRaises(ValueError):
+                relay.send_verification("recipient@example.com", "01234567")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

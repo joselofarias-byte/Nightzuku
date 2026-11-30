@@ -326,7 +326,7 @@ class Relay:
         email = data.get("email", "").strip().lower()
         if len(email) > 254 or not EMAIL.fullmatch(email):
             return 400, {}, None
-        if not os.environ.get("JREMOTE_SMTP_HOST") or not os.environ.get("JREMOTE_SMTP_FROM"):
+        if mail_transport() is None:
             return 503, {}, None
         now = int(time.time())
         self.challenges = {key: item for key, item in self.challenges.items() if item["until"] > now}
@@ -651,26 +651,59 @@ class Relay:
                 operator.pop("port")
 
 
+def mail_transport():
+    sender = os.environ.get("JREMOTE_SMTP_FROM")
+    if sender and not EMAIL.fullmatch(sender.lower()):
+        return None
+    host = os.environ.get("JREMOTE_SMTP_HOST")
+    if host and sender:
+        return "smtp"
+    credential_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if credential_dir and (Path(credential_dir) / "cloudflare-email.token").is_file():
+        return "cloudflare"
+    if os.environ.get("JREMOTE_MAIL_LOCAL") == "1":
+        return "local"
+    return None
+
+
 def send_verification(email, code):
-    host = os.environ["JREMOTE_SMTP_HOST"]
-    sender = os.environ["JREMOTE_SMTP_FROM"]
-    port = int(os.environ.get("JREMOTE_SMTP_PORT", "587"))
-    user = os.environ.get("JREMOTE_SMTP_USER")
-    password = os.environ.get("JREMOTE_SMTP_PASSWORD")
+    transport = mail_transport()
+    if transport is None:
+        raise ValueError("mail transport unavailable")
+    sender = os.environ.get("JREMOTE_SMTP_FROM") or "registro@jolufasoft.com"
     message = EmailMessage()
     message["Subject"] = "Tu código de JolufaSoft Remote"
     message["From"] = sender
     message["To"] = email
     message.set_content(f"Tu código es {code}. Se usa una sola vez y vence en 10 minutos.")
+
+    if transport == "local":
+        # This connection terminates in the same host's configured mail relay.
+        with smtplib.SMTP("127.0.0.1", 25, timeout=7) as client:
+            client.send_message(message)
+        return
+    if transport == "cloudflare":
+        host, port, user = "smtp.mx.cloudflare.net", 465, "api_token"
+        password = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "cloudflare-email.token").read_text().strip()
+        if not password:
+            raise ValueError("mail credential is empty")
+    else:
+        host = os.environ["JREMOTE_SMTP_HOST"]
+        port = int(os.environ.get("JREMOTE_SMTP_PORT", "587"))
+        user = os.environ.get("JREMOTE_SMTP_USER")
+        password = os.environ.get("JREMOTE_SMTP_PASSWORD")
+        if port not in (465, 587):
+            raise ValueError("invalid SMTP submission port")
+
     context = ssl.create_default_context()
-    client = smtplib.SMTP_SSL(host, port, timeout=7, context=context) if port == 465 else smtplib.SMTP(host, port, timeout=7)
+    client = (smtplib.SMTP_SSL(host, port, timeout=7, context=context)
+              if port == 465 else smtplib.SMTP(host, port, timeout=7))
     with client:
         if port != 465:
             client.starttls(context=context)
         if user:
             client.login(user, password or "")
         client.send_message(message)
-
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 5

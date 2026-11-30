@@ -6,11 +6,18 @@ En el VPS que atiende `remoto.jolufasoft.com`, descomprimí este paquete y ejecu
 
 ```bash
 sudo bash update-relay-015.sh
-sudo bash update-relay-015.sh --correo
 sudo bash update-relay-015.sh --estado
 ```
 
-El instalador verifica el código y ejecuta las pruebas locales antes de actualizar. Copia el código y el estado previo a `/var/backups/jremote-login/`, reinicia la API y el transporte WebSocket y comprueba ambos. El comando de correo solicita el servidor SMTP, puerto, remitente, usuario y contraseña sin mostrarla. Usá el remitente admitido por tu proveedor de correo. Los puertos admitidos son 587 con STARTTLS y 465 con TLS desde el inicio.
+El instalador verifica el código y ejecuta las pruebas locales antes de actualizar. Copia el código, el estado y su configuración automática previa a `/var/backups/jremote-login/`, reinicia la API y el transporte WebSocket y comprueba ambos.
+
+La instalación busca automáticamente estas salidas, en este orden:
+
+1. `/etc/jremote-login/smtp.env` con host y remitente ya configurados.
+2. `/etc/jremote-login/cloudflare-email.token` si el servicio Email Sending está habilitado para el dominio. Este archivo es una credencial dedicada con permiso Email Sending: Edit, propiedad de root y modo 0600. El relay usa `registro@jolufasoft.com` por `smtp.mx.cloudflare.net:465`.
+3. Postfix activo con un relay saliente configurado y un listener SMTP en `127.0.0.1:25`.
+
+Si no hay una salida reconocible, instalá o habilitá un servicio saliente. El reenvío entrante de Cloudflare hacia Gmail sirve para recibir correo. Después de aprovisionar una salida, `sudo bash update-relay-015.sh --correo` vuelve a detectarla. La detección no pide datos por terminal ni envía mensajes a terceros. La entrega real se prueba pidiendo un código desde la APK.
 
 Para volver al código anterior, usá `--revertir` con la ruta de respaldo que imprimió el instalador. La reversión reinstala los programas y conserva el estado actual. La copia del estado anterior queda junto al código anterior para recuperación.
 
