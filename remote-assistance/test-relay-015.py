@@ -170,6 +170,102 @@ class Integration(unittest.TestCase):
             self.assertIsNone(wss.authenticated(headers))
             self.call("connect", {"id": identity, "websocket": True}, operator, 404)
 
+    def test_installation_id_deduplicates_devices_and_allows_account_rename_and_remove(self):
+        first_token = self.email("familia@test.example", 10, 11)
+        self.server.relay.limits.clear()
+        challenge = self.call("email/start", {"email": "familia@test.example"})["challenge"]
+        code = self.mail["familia@test.example"]
+        oppo_v1 = self.call(
+            "email/verify",
+            credentials(
+                12, 13, challenge=challenge, code=code,
+                name="OPPO CPH2551", installationId="install-oppo-0001", appVersion="0.9.16-beta",
+            ),
+        )
+        oppo_v1_id = oppo_v1["permissions"][relay.DEVICE]["deviceId"]
+        self.call("devices/name", {"id": oppo_v1_id, "name": "OPPO de mamá"}, first_token)
+        # Re-enroll same installation with fresh keys: must deduplicate and preserve displayName & port.
+        self.server.relay.limits.clear()
+        challenge2 = self.call("email/start", {"email": "familia@test.example"})["challenge"]
+        code2 = self.mail["familia@test.example"]
+        oppo_v2 = self.call(
+            "email/verify",
+            credentials(
+                14, 15, challenge=challenge2, code=code2,
+                name="OPPO CPH2551", installationId="install-oppo-0001", appVersion="0.9.17-beta",
+            ),
+        )
+        oppo_v2_id = oppo_v2["permissions"][relay.DEVICE]["deviceId"]
+        self.assertEqual(oppo_v1["permissions"][relay.DEVICE]["relayPort"], oppo_v2["permissions"][relay.DEVICE]["relayPort"])
+        items = self.call("devices", token=first_token)["items"]
+        oppo_rows = [row for row in items if row["name"] == "OPPO de mamá"]
+        self.assertEqual(len(oppo_rows), 1)
+        self.assertEqual(oppo_rows[0]["id"], oppo_v2_id)
+        # Another account cannot rename or remove familia's device.
+        self.server.relay.limits.clear()
+        other_token = self.email("ajeno@test.example", 16, 17)
+        self.call("devices/name", {"id": oppo_v2_id, "name": "Intruso"}, other_token, 403)
+        self.call("devices/remove", {"id": oppo_v2_id}, other_token, 403)
+        # Owner can remove their own device cleanly.
+        self.call("devices/remove", {"id": oppo_v2_id}, first_token)
+        remaining = [row["id"] for row in self.call("devices", token=first_token)["items"]]
+        self.assertNotIn(oppo_v2_id, remaining)
+
+    def test_heartbeat_reports_honest_readiness_unstable_offline_and_protected(self):
+        challenge = self.call("email/start", {"email": "latido@test.example"})["challenge"]
+        code = self.mail["latido@test.example"]
+        enrolled = self.call(
+            "email/verify",
+            credentials(20, 21, challenge=challenge, code=code, name="HONOR 200", appVersion="0.9.17-beta"),
+        )
+        op_token = enrolled["permissions"][relay.OPERATOR]["token"]
+        dev_token = enrolled["permissions"][relay.DEVICE]["presenceToken"]
+        dev_id = enrolled["permissions"][relay.DEVICE]["deviceId"]
+        # Honest readiness: claiming ready while adbReady=False downgrades to adb.
+        self.call("devices/heartbeat", {
+            "status": "ready", "version": "0.9.17-beta", "protected": True,
+            "adbReady": False, "transportReady": True, "serviceRunning": True,
+        }, dev_token)
+        item = next(row for row in self.call("devices", token=op_token)["items"] if row["id"] == dev_id)
+        self.assertEqual(item["status"], "adb")
+        self.assertTrue(item["protected"])
+        # Ready and protected.
+        self.call("devices/heartbeat", {
+            "status": "ready", "version": "0.9.17-beta", "protected": True,
+            "adbReady": True, "transportReady": True, "serviceRunning": True,
+        }, dev_token)
+        item = next(row for row in self.call("devices", token=op_token)["items"] if row["id"] == dev_id)
+        self.assertEqual(item["status"], "ready")
+        # 70s later -> unstable; 100s later -> offline.
+        now = time.time()
+        with patch.object(relay.time, "time", return_value=now + 70):
+            item = next(row for row in self.call("devices", token=op_token)["items"] if row["id"] == dev_id)
+            self.assertEqual(item["status"], "unstable")
+        with patch.object(relay.time, "time", return_value=now + 100):
+            item = next(row for row in self.call("devices", token=op_token)["items"] if row["id"] == dev_id)
+            self.assertEqual(item["status"], "offline")
+
+    def test_inventory_hides_duplicate_legacy_operator_ghost_rows(self):
+        salt = "33" * 16
+        password = "contraseña-admin-prueba"
+        self.server.relay.accounts[relay.OPERATOR] = {
+            "role": relay.OPERATOR, "name": "Admin", "enabled": True, "salt": salt,
+            "digest": relay.password_hash(password, salt),
+        }
+        # Simulate two legacy unlinked operator rows left in state.json
+        self.server.relay.state["operators"]["ghost-1"] = {
+            "key": key(30), "account": relay.OPERATOR, "token": "1" * 64,
+            "name": relay.OPERATOR, "lastSeen": 100,
+        }
+        self.server.relay.state["operators"]["ghost-2"] = {
+            "key": key(31), "account": relay.OPERATOR, "token": "2" * 64,
+            "name": relay.OPERATOR, "lastSeen": 200,
+        }
+        res = self.call("login", credentials(32, 33, username=relay.OPERATOR, password=password, name="HONOR 200"))
+        items = res["permissions"][relay.OPERATOR]["items"]
+        ghost_names = [row["name"] for row in items if row["name"] == relay.OPERATOR]
+        self.assertEqual(ghost_names, [])
+
 
 class MailTransport(unittest.TestCase):
     def test_configured_smtp_reuses_sender_and_upgrades_to_tls(self):

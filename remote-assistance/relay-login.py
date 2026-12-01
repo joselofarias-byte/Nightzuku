@@ -23,7 +23,36 @@ USER_NAME = re.compile(r"[a-z][a-z0-9_.-]{2,31}")
 PASSWORD_ROUNDS = 600_000
 EMAIL = re.compile(r"[a-z0-9][a-z0-9.!#$%&'*+/=?^_`{|}~-]{0,63}@[a-z0-9](?:[a-z0-9.-]{0,249}[a-z0-9])?\.[a-z]{2,63}")
 CODE = re.compile(r"[A-Z2-9]{10}")
+INSTALL_ID = re.compile(r"[A-Za-z0-9._-]{8,64}")
+APP_VERSION = re.compile(r"[0-9][a-zA-Z0-9.+-]{0,31}")
+HEARTBEAT_STATUSES = (
+    "ready", "session", "connecting", "adb", "consent",
+    "network", "notification", "paused", "stopped", "error",
+)
+HEARTBEAT_UNSTABLE_SECONDS = 60
+HEARTBEAT_OFFLINE_SECONDS = 90
 GUEST = "paired-guest"
+
+
+def optional_install_id(value):
+    if isinstance(value, str) and INSTALL_ID.fullmatch(value.strip()):
+        return value.strip()
+    return ""
+
+
+def optional_version(value):
+    if isinstance(value, str) and APP_VERSION.fullmatch(value.strip()):
+        return value.strip()
+    return ""
+
+
+def optional_short_label(value):
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not 1 <= len(text) <= 48 or any(ord(char) < 32 for char in text):
+        return ""
+    return text
 
 
 def token_hash(value):
@@ -151,6 +180,7 @@ class Relay:
             devices = [{"id": device_id, "name": local["name"], **self.device_status(device_id)}]
         rows = {row["id"]: {**row, "canReceive": True, "canControl": False,
                             "thisDevice": row["id"] == device_id} for row in devices}
+        unlinked_operators = {}
         for identity, record in operators.items():
             account = record["account"]
             if not self.accounts.get(account, {}).get("enabled") or username != account:
@@ -160,11 +190,29 @@ class Relay:
                 rows[linked]["canControl"] = True
                 rows[linked]["thisDevice"] |= identity == operator_id
                 continue
-            rows[identity] = {
-                "id": identity, "name": record.get("name", self.accounts[account].get("name", account)),
+            if linked and linked in self.state["devices"]:
+                # Linked device was disabled or belongs elsewhere; do not emit a ghost operator row.
+                continue
+            op_name = record.get("name", self.accounts[account].get("name", account))
+            dedup_key = record.get("installationId") or f"name:{op_name.casefold()}"
+            candidate = {
+                "id": identity, "name": op_name,
                 "canReceive": False, "canControl": True, "thisDevice": identity == operator_id,
-                "status": "unknown", "lastSeen": record.get("lastSeen", 0),
+                "status": "controller", "lastSeen": record.get("lastSeen", 0),
+                "version": record.get("version", ""),
             }
+            existing = unlinked_operators.get(dedup_key)
+            if existing is None or candidate["thisDevice"] or (
+                not existing["thisDevice"] and candidate["lastSeen"] > existing["lastSeen"]
+            ):
+                unlinked_operators[dedup_key] = candidate
+        for candidate in unlinked_operators.values():
+            # Hide legacy unlinked ghost rows named like the default admin account when real devices exist.
+            if not candidate["thisDevice"] and candidate["name"] == username and any(
+                row["canReceive"] for row in rows.values()
+            ):
+                continue
+            rows[candidate["id"]] = candidate
         return sorted(rows.values(), key=lambda row: (not row["thisDevice"], row["name"].casefold(), row["id"]))
 
     def device_inventory(self, token):
@@ -188,32 +236,92 @@ class Relay:
     def device_status(self, identity):
         last = self.presence.get(identity)
         if not last:
-            return {"status": "unknown"}
+            device = self.state["devices"].get(identity, {})
+            return {
+                "status": "paused",
+                "lastSeen": device.get("lastSeen", 0),
+                "lastStatus": "paused",
+                "version": device.get("version", ""),
+                "protected": False,
+                "adbReady": False,
+                "transportReady": False,
+                "sessionActive": False,
+                "serviceRunning": False,
+            }
         seen = last["lastSeen"]
-        online = 0 <= int(time.time()) - seen <= 45
-        return {"status": last["status"] if online else "offline",
-                "lastSeen": seen, "lastStatus": last["status"], "version": last.get("version", "")}
+        age = max(0, int(time.time()) - seen)
+        reported_status = last["status"]
+        if reported_status in ("paused", "stopped", "consent"):
+            effective = reported_status
+        elif age <= HEARTBEAT_UNSTABLE_SECONDS:
+            effective = reported_status
+        elif age <= HEARTBEAT_OFFLINE_SECONDS:
+            effective = "unstable"
+        else:
+            effective = "offline"
+        return {
+            "status": effective,
+            "lastSeen": seen,
+            "lastStatus": reported_status,
+            "version": last.get("version", ""),
+            "protected": bool(last.get("protected", False)),
+            "adbReady": bool(last.get("adbReady", reported_status in ("ready", "session"))),
+            "transportReady": bool(last.get("transportReady", reported_status in ("ready", "session"))),
+            "sessionActive": bool(last.get("sessionActive", reported_status == "session")),
+            "serviceRunning": bool(last.get("serviceRunning", reported_status in ("ready", "session", "connecting", "adb"))),
+        }
 
     def heartbeat(self, token, data):
         if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", token):
             return 403, {}
         status = data.get("status")
         version = data.get("version", "")
-        if not isinstance(version, str) or version and not re.fullmatch(r"[0-9][a-zA-Z0-9.+-]{0,31}", version):
+        if not isinstance(version, str) or version and not APP_VERSION.fullmatch(version):
             return 400, {}
-        if status not in ("ready", "connecting", "adb", "network", "notification", "paused", "error"):
+        if status not in HEARTBEAT_STATUSES:
             return 400, {}
         identity = self.device_identity(token)
         if identity is None:
             return 403, {}
         previous = self.presence.get(identity, {})
         reported = version or previous.get("version", "")
-        self.presence[identity] = {"status": status, "lastSeen": int(time.time()), "version": reported}
+        protected = bool(data.get("protected", previous.get("protected", False)))
+        adb_ready = data.get("adbReady")
+        transport_ready = data.get("transportReady")
+        session_active = bool(data.get("sessionActive", status == "session"))
+        service_running = bool(data.get("serviceRunning", status in ("ready", "session", "connecting", "adb")))
+        if status in ("ready", "session"):
+            if adb_ready is False:
+                status = "adb"
+                session_active = False
+            elif transport_ready is False:
+                status = "connecting"
+                session_active = False
+            elif session_active:
+                status = "session"
+        adb_flag = status in ("ready", "session") if adb_ready is None else bool(adb_ready)
+        transport_flag = status in ("ready", "session") if transport_ready is None else bool(transport_ready)
+        self.presence[identity] = {
+            "status": status,
+            "lastSeen": int(time.time()),
+            "version": reported,
+            "protected": protected,
+            "adbReady": adb_flag,
+            "transportReady": transport_flag,
+            "sessionActive": session_active,
+            "serviceRunning": service_running,
+        }
         now = time.monotonic()
-        if status != previous.get("status") or reported != previous.get("version") or now - self.last_presence_save >= 60:
+        if (
+            status != previous.get("status")
+            or reported != previous.get("version")
+            or protected != previous.get("protected")
+            or session_active != previous.get("sessionActive")
+            or now - self.last_presence_save >= 60
+        ):
             atomic(self.presence_path, json.dumps(self.presence))
             self.last_presence_save = now
-        return 200, {}
+        return 200, {"status": status, "serverTime": int(time.time())}
 
     def login(self, data):
         username = data.get("username")
@@ -254,7 +362,13 @@ class Relay:
             roles = (requested,)
             keys = {requested: public_key(data["publicKey"])}
 
+        install_id = optional_install_id(data.get("installationId"))
+        app_version = optional_version(data.get("appVersion"))
+        manufacturer = optional_short_label(data.get("manufacturer"))
+        model = optional_short_label(data.get("model"))
         device_data = None
+        replaced_device_id = None
+        preserved_display_name = None
         if DEVICE in roles:
             name = display_name(data["name"])
             key, identity = keys[DEVICE]
@@ -264,10 +378,25 @@ class Relay:
                     return 409, {}
                 port = devices[identity]["port"]
             else:
-                occupied = {r["port"] for r in devices.values()}
-                port = next((p for p in range(27000, 28000) if p not in occupied), None)
-                if port is None:
-                    return 409, {}
+                duplicate = None
+                if install_id and username != GUEST:
+                    duplicate = next(
+                        (
+                            existing_id
+                            for existing_id, rec in devices.items()
+                            if rec.get("account") == username and rec.get("installationId") == install_id
+                        ),
+                        None,
+                    )
+                if duplicate is not None:
+                    replaced_device_id = duplicate
+                    port = devices[duplicate]["port"]
+                    preserved_display_name = devices[duplicate].get("displayName")
+                else:
+                    occupied = {r["port"] for r in devices.values()}
+                    port = next((p for p in range(27000, 28000) if p not in occupied), None)
+                    if port is None:
+                        return 409, {}
             device_data = key, identity, port, name
         if OPERATOR in roles:
             operator_name = display_name(data.get("name") or entry.get("name", username))
@@ -280,17 +409,46 @@ class Relay:
                 return 409, {}
 
         grants = {}
+        now_ts = int(time.time())
         if device_data is not None:
             key, identity, port, name = device_data
+            if replaced_device_id is not None and replaced_device_id != identity:
+                self.state["devices"].pop(replaced_device_id, None)
+                if replaced_device_id in self.links:
+                    self.links[identity] = self.links.pop(replaced_device_id)
+                old_presence = self.presence.pop(replaced_device_id, None)
+                if old_presence is not None and identity not in self.presence:
+                    self.presence[identity] = old_presence
             device = self.state["devices"].setdefault(identity, {"key": key, "port": port})
-            if device.get("account") != username:
+            if device.get("account") not in (None, username):
                 device.pop("displayName", None)
-            device.update(name=name, account=username, authorized=True)
+            if preserved_display_name and "displayName" not in device:
+                device["displayName"] = preserved_display_name
+            device.update(name=name, account=username, authorized=True, lastSeen=now_ts)
+            if install_id:
+                device["installationId"] = install_id
+            if app_version:
+                device["version"] = app_version
+            if manufacturer:
+                device["manufacturer"] = manufacturer
+            if model:
+                device["model"] = model
             response = self.settings(port)
-            self.presence.pop(identity, None)
+            if identity not in self.presence:
+                self.presence[identity] = {
+                    "status": "paused",
+                    "lastSeen": now_ts,
+                    "version": app_version,
+                    "protected": False,
+                    "adbReady": False,
+                    "transportReady": False,
+                    "sessionActive": False,
+                    "serviceRunning": False,
+                }
             presence_token = secrets.token_urlsafe(32)
             device["presenceToken"] = hashlib.sha256(presence_token.encode()).hexdigest()
             response["presenceToken"] = presence_token
+            response["deviceId"] = identity
             if data.get("websocket") is True:
                 token = secrets.token_urlsafe(32)
                 device["token"] = hashlib.sha256(token.encode()).hexdigest()
@@ -300,13 +458,29 @@ class Relay:
             grants[DEVICE] = response
         if OPERATOR in roles:
             key, identity = keys[OPERATOR]
+            operators = self.state["operators"]
+            for old_op_id in list(operators):
+                if old_op_id == identity:
+                    continue
+                old_op = operators[old_op_id]
+                if old_op.get("account") != username:
+                    continue
+                same_install = bool(install_id and old_op.get("installationId") == install_id)
+                same_device = bool(device_data is not None and old_op.get("deviceId") in (device_data[1], replaced_device_id))
+                if same_install or same_device:
+                    del operators[old_op_id]
             token = secrets.token_urlsafe(32)
-            self.state["operators"][identity] = {
+            op_record = {
                 "key": key, "account": username, "token": hashlib.sha256(token.encode()).hexdigest(),
-                "name": operator_name, "lastSeen": int(time.time()),
+                "name": operator_name, "lastSeen": now_ts,
             }
+            if install_id:
+                op_record["installationId"] = install_id
+            if app_version:
+                op_record["version"] = app_version
             if device_data is not None:
-                self.state["operators"][identity]["deviceId"] = device_data[1]
+                op_record["deviceId"] = device_data[1]
+            operators[identity] = op_record
             grants[OPERATOR] = {
                 "token": token, "admin": username == OPERATOR, "devices": self.list_devices(username, identity),
                 "items": self.inventory(username, operator_id=identity),
@@ -542,15 +716,60 @@ class Relay:
         if path.startswith("/accounts"):
             return self.manage_accounts(path, operator["account"], data)
         if path == "/devices/name":
-            if operator["account"] != OPERATOR:
-                return 403, {}
             target = data.get("id")
             device = self.state["devices"].get(target)
-            if device is None or not self.can_connect(identity, operator, target):
-                return 404, {}
-            device["displayName"] = display_name(data.get("name"))
-            self.commit()
-            return 200, {}
+            if device is not None:
+                owns = device["account"] == operator["account"]
+                if not owns and operator["account"] != OPERATOR:
+                    return 403, {}
+                if not owns and not self.can_connect(identity, operator, target):
+                    return 404, {}
+                device["displayName"] = display_name(data.get("name"))
+                self.commit()
+                return 200, {}
+            op_target = self.state["operators"].get(target)
+            if op_target is not None:
+                if op_target["account"] != operator["account"] and operator["account"] != OPERATOR:
+                    return 403, {}
+                op_target["name"] = display_name(data.get("name"))
+                self.commit()
+                return 200, {}
+            return 404, {}
+        if path == "/devices/remove":
+            target = data.get("id")
+            if not isinstance(target, str) or not target:
+                return 400, {}
+            device = self.state["devices"].get(target)
+            if device is not None:
+                owns = device["account"] == operator["account"]
+                if not owns and operator["account"] != OPERATOR:
+                    return 403, {}
+                removed_port = device.get("port")
+                del self.state["devices"][target]
+                self.presence.pop(target, None)
+                self.links.pop(target, None)
+                for op_id in list(self.state["operators"]):
+                    rec = self.state["operators"][op_id]
+                    if rec.get("port") == removed_port:
+                        rec.pop("port", None)
+                    if rec.get("deviceId") == target:
+                        if op_id == identity:
+                            rec.pop("deviceId", None)
+                        else:
+                            del self.state["operators"][op_id]
+                atomic(self.presence_path, json.dumps(self.presence))
+                self.commit()
+                return 200, {}
+            op_target = self.state["operators"].get(target)
+            if op_target is not None:
+                if op_target["account"] != operator["account"] and operator["account"] != OPERATOR:
+                    return 403, {}
+                if target == identity:
+                    return 409, {}
+                del self.state["operators"][target]
+                self.commit()
+                return 200, {}
+            return 404, {}
         if path == "/devices":
             return 200, {"devices": self.list_devices(operator["account"], identity),
                          "items": self.inventory(operator["account"], operator_id=identity)}
@@ -745,7 +964,7 @@ class Handler(BaseHTTPRequestHandler):
                         elif path in ("/alerts/publish", "/alerts/poll"):
                             status, payload = self.server.relay.alert(path, self.headers.get("Authorization", ""), data)
                         elif path in (
-                            "/devices", "/devices/name", "/connect", "/accounts", "/accounts/create",
+                            "/devices", "/devices/name", "/devices/remove", "/connect", "/accounts", "/accounts/create",
                             "/accounts/password", "/accounts/status", "/accounts/name", "/accounts/both",
                             "/settings/save", "/settings/load"
                         ):
