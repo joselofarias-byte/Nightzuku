@@ -99,6 +99,9 @@ class Relay:
         self.directory = directory
         self.path = directory / "state.json"
         self.state = json.loads(self.path.read_text()) if self.path.exists() else {"devices": {}, "operators": {}}
+        self.state.setdefault("schemaVersion", 2)
+        self.state.setdefault("devices", {})
+        self.state.setdefault("operators", {})
         self.accounts = self.state.setdefault("accounts", {})
         for username, entry in config["users"].items():
             self.accounts.setdefault(username, {**entry, "role": username, "enabled": True})
@@ -579,7 +582,7 @@ class Relay:
         if path == "/pair/revoke":
             self.links.pop(identity, None)
             self.pairings = {code: item for code, item in self.pairings.items() if item["device"] != identity}
-            self.commit()
+            self.revoke_device_sessions(identity)
             return 200, {}
         if path == "/pair/new":
             mode = data.get("permanent", False)
@@ -788,11 +791,66 @@ class Relay:
             ):
                 return 403, {}
         device = self.state["devices"][target]
+        now = int(time.time())
+        same_account = device["account"] == operator["account"]
+        is_temp_grant = bool(grant and not same_account and grant.get("expires", 0) > 0)
+        scope = ["screen_control"] if is_temp_grant else ["screen_control", "app_management"]
+        expires_at = min(grant["expires"], now + 900) if is_temp_grant else now + 3600
+        session_id = secrets.token_hex(16)
+        device["activeSession"] = {
+            "sessionId": session_id,
+            "operatorId": identity,
+            "operatorName": operator.get("name", operator["account"]),
+            "account": operator["account"],
+            "scope": scope,
+            "issuedAt": now,
+            "expiresAt": expires_at,
+            "revoked": False,
+        }
         operator["port"] = device["port"]
-        operator["wssOnly"] = bool(grant and device["account"] != operator["account"])
-        operator["connection"] = secrets.token_hex(16)
+        operator["wssOnly"] = bool(grant and not same_account)
+        operator["connection"] = session_id
         self.commit()
-        return 200, self.settings(device["port"])
+        return 200, {**self.settings(device["port"]), "sessionId": session_id, "expiresAt": expires_at, "scope": scope}
+
+    def device_session(self, token):
+        identity = self.device_identity(token)
+        if identity is None:
+            return 403, {}
+        now = int(time.time())
+        session = self.state["devices"][identity].get("activeSession")
+        if (
+            not isinstance(session, dict)
+            or session.get("revoked")
+            or int(session.get("expiresAt", 0)) <= now
+        ):
+            return 200, {"active": False, "serverTime": now}
+        op = self.state["operators"].get(session.get("operatorId"))
+        if not op or op.get("connection") != session.get("sessionId") or not self.accounts.get(op["account"], {}).get("enabled"):
+            return 200, {"active": False, "serverTime": now}
+        return 200, {"active": True, "session": session, "serverTime": now}
+
+    def revoke_device_sessions(self, identity):
+        device = self.state["devices"].get(identity)
+        if device is None:
+            return
+        session = device.get("activeSession")
+        if isinstance(session, dict):
+            session["revoked"] = True
+            session["expiresAt"] = 0
+        port = device.get("port")
+        for op in self.state["operators"].values():
+            if op.get("port") == port:
+                op.pop("port", None)
+                op.pop("connection", None)
+        self.commit()
+
+    def device_revoke_sessions(self, token):
+        identity = self.device_identity(token)
+        if identity is None:
+            return 403, {}
+        self.revoke_device_sessions(identity)
+        return 200, {"revoked": True}
 
 
     def manage_accounts(self, path, principal, data):
@@ -957,6 +1015,10 @@ class Handler(BaseHTTPRequestHandler):
                             status, payload = self.server.relay.device_inventory(self.headers.get("Authorization", ""))
                         elif path == "/devices/heartbeat":
                             status, payload = self.server.relay.heartbeat(self.headers.get("Authorization", ""), data)
+                        elif path == "/devices/session":
+                            status, payload = self.server.relay.device_session(self.headers.get("Authorization", ""))
+                        elif path == "/devices/revoke-sessions":
+                            status, payload = self.server.relay.device_revoke_sessions(self.headers.get("Authorization", ""))
                         elif path in ("/account-alerts/key", "/account-alerts/publish", "/account-alerts/poll"):
                             status, payload = self.server.relay.account_alert(
                                 path, self.headers.get("Authorization", ""), data

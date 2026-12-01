@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Unit tests for the JolufaSoft Remote web panel server."""
+import importlib.util
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+def load_panel():
+    path = Path(__file__).with_name("server.py")
+    spec = importlib.util.spec_from_file_location("jremote_web_server", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+panel = load_panel()
+
+
+class WebPanelTests(unittest.TestCase):
+    def test_app_action_rejects_self_package_and_invalid_names(self):
+        android = panel.Android("adb", "serial-1", "OPPO")
+        with self.assertRaises(panel.PanelError):
+            android.app_action("com.jolufasoft.remote", "stop")
+        with self.assertRaises(panel.PanelError):
+            android.app_action("com.example.app;id", "stop")
+        with self.assertRaises(panel.PanelError):
+            android.app_action("com.example.app", "shell")
+
+    def test_app_action_executes_exact_allowlisted_script(self):
+        android = panel.Android("adb", "serial-1", "OPPO")
+        with patch.object(android, "command", return_value=b"JREMOTE_APP_ACTION_OK\n") as cmd:
+            result = android.app_action("com.example.demo", "stop")
+            self.assertTrue(result["ok"])
+            self.assertEqual(cmd.call_args.args[0], "shell")
+            self.assertIn("am force-stop --user \"$u\" 'com.example.demo'", cmd.call_args.args[1])
+
+    def test_rename_and_remove_device_call_relay(self):
+        targets = panel.PanelTargets("adb", relay=("remoto.jolufasoft.com", "tok", None))
+        with patch.object(panel, "relay_request") as req:
+            req.side_effect = [
+                {},
+                {"devices": [{"id": "d1", "name": "OPPO de mamá", "status": "ready"}]},
+                {},
+                {"devices": []},
+            ]
+            status = targets.rename_device("d1", "OPPO de mamá")
+            self.assertEqual(status["devices"][0]["name"], "OPPO de mamá")
+            status2 = targets.remove_device("d1")
+            self.assertEqual(status2["devices"], [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

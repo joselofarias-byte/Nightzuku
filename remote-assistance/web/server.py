@@ -134,6 +134,29 @@ def relay_login(host, username, key_path):
     return login["token"], key
 
 
+def relay_email_login(host, email, key_path):
+    import paramiko
+
+    key = load_operator_key(key_path, paramiko)
+    dev_key_path = key_path.with_name(key_path.stem + "-device.key")
+    dev_key = load_operator_key(dev_key_path, paramiko)
+    challenge = relay_request(host, "email/start", {"email": email.strip().lower()})["challenge"]
+    code = input("Código de 8 dígitos enviado al correo: ").strip()
+    if not re.fullmatch(r"[0-9]{8}", code):
+        raise PanelError("El código debe tener 8 dígitos.")
+    result = relay_request(host, "email/verify", {
+        "challenge": challenge,
+        "code": code,
+        "name": "Control web",
+        "websocket": not host.endswith(".ts.net"),
+        "publicKeys": {
+            OPERATOR: f"{key.get_name()} {key.get_base64()} jremote-web-op",
+            "remote-device-01": f"{dev_key.get_name()} {dev_key.get_base64()} jremote-web-dev",
+        },
+    })
+    return result["permissions"][OPERATOR]["token"], key
+
+
 @contextlib.contextmanager
 def relay_target(host, token, key, device):
     import paramiko
@@ -254,6 +277,35 @@ class Android:
             raise PanelError("Android no devolvió un inventario de aplicaciones válido.")
         return packages
 
+    def app_action(self, package_name, action):
+        actions = {
+            "stop": "am force-stop",
+            "freeze": "pm disable-user",
+            "unfreeze": "pm default-state",
+            "suspend": "pm suspend",
+            "resume": "pm unsuspend",
+        }
+        operation = actions.get(action)
+        if operation is None:
+            raise PanelError("Acción de aplicación no permitida.")
+        if (
+            not isinstance(package_name, str)
+            or package_name == "com.jolufasoft.remote"
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", package_name)
+        ):
+            raise PanelError("Nombre de paquete inválido o protegido.")
+        script = (
+            "u=$(am get-current-user) || exit\n"
+            "case \"$u\" in ''|*[!0-9]*) exit 2;; esac\n"
+            f"installed=$(pm list packages -3 --user \"$u\" '{package_name}') || exit\n"
+            f"printf '%s\\n' \"$installed\" | grep -Fqx 'package:{package_name}' || exit 3\n"
+            f"{operation} --user \"$u\" '{package_name}' && printf '\\n%s\\n' 'JREMOTE_APP_ACTION_OK'"
+        )
+        output = self.command("shell", script).decode("utf-8", errors="replace")
+        if "JREMOTE_APP_ACTION_OK" not in output:
+            raise PanelError("Android rechazó la operación para esta aplicación.")
+        return {"ok": True, "package": package_name, "action": action}
+
     def screenshot(self):
         with self.lock:
             data = self.command("exec-out", "screencap", "-p")
@@ -323,7 +375,12 @@ class PanelTargets:
         self.next_refresh = time.monotonic() + 8
         host, token, _ = self.relay
         try:
-            devices = relay_request(host, "devices", {}, token)["devices"]
+            payload = relay_request(host, "devices", {}, token)
+            devices = (
+                payload["devices"]
+                if isinstance(payload.get("devices"), list)
+                else [row for row in payload.get("items", []) if row.get("canReceive")]
+            )
         except (PanelError, KeyError, ValueError):
             self.directory_error = "No se pudo actualizar la lista de teléfonos."
             return
@@ -332,15 +389,18 @@ class PanelTargets:
         if self.device_id and not any(item["id"] == self.device_id for item in self.devices):
             self.disconnect()
 
+    def _status_locked(self):
+        return {
+            "device": self.android.label if self.android else "Teléfonos",
+            "deviceId": self.device_id, "devices": self.devices, "generation": self.generation,
+            "selected": self.android is not None, "relay": self.relay is not None,
+            "directoryError": self.directory_error,
+        }
+
     def status(self):
         with self.lock:
             self.refresh()
-            return {
-                "device": self.android.label if self.android else "Teléfonos",
-                "deviceId": self.device_id, "devices": self.devices, "generation": self.generation,
-                "selected": self.android is not None, "relay": self.relay is not None,
-                "directoryError": self.directory_error,
-            }
+            return self._status_locked()
 
     def disconnect(self):
         self.generation += 1
@@ -393,6 +453,30 @@ class PanelTargets:
     def packages(self, generation, category):
         with self.lock:
             return self.checked_target(generation).packages(category)
+
+    def app_action(self, generation, package_name, action):
+        with self.lock:
+            return self.checked_target(generation).app_action(package_name, action)
+
+    def rename_device(self, device_id, name):
+        if not self.relay or not isinstance(device_id, str) or not isinstance(name, str) or not name.strip():
+            raise PanelError("Indica un dispositivo y nombre válidos.")
+        host, token, _ = self.relay
+        with self.lock:
+            relay_request(host, "devices/name", {"id": device_id, "name": name.strip()}, token)
+            self.refresh(force=True)
+            return self._status_locked()
+
+    def remove_device(self, device_id):
+        if not self.relay or not isinstance(device_id, str) or not device_id:
+            raise PanelError("Indica un dispositivo válido.")
+        host, token, _ = self.relay
+        with self.lock:
+            if self.device_id == device_id:
+                self.disconnect()
+            relay_request(host, "devices/remove", {"id": device_id}, token)
+            self.refresh(force=True)
+            return self._status_locked()
 
     def checked_target(self, generation):
         if type(generation) is not int or generation != self.generation:
@@ -530,7 +614,10 @@ class Handler(BaseHTTPRequestHandler):
                 flags += "; Secure"
             self.json_reply(200, {}, f"jremote_session={self.server.session}{flags}")
             return
-        if self.path not in ("/api/input", "/api/device", "/api/release", "/api/diagnostics", "/api/packages"):
+        if self.path not in (
+            "/api/input", "/api/device", "/api/device/rename", "/api/device/remove",
+            "/api/release", "/api/diagnostics", "/api/packages", "/api/app/action",
+        ):
             self.json_reply(404, {"error": "Ruta desconocida."})
             return
         if not self.authorized():
@@ -540,6 +627,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/device":
                 self.server.targets.select(data.get("id"))
                 self.json_reply(200, self.server.targets.status())
+            elif self.path == "/api/device/rename":
+                self.json_reply(200, self.server.targets.rename_device(data.get("id"), data.get("name")))
+            elif self.path == "/api/device/remove":
+                self.json_reply(200, self.server.targets.remove_device(data.get("id")))
             elif self.path == "/api/release":
                 self.server.targets.release(data.get("generation"))
                 self.json_reply(200, self.server.targets.status())
@@ -548,6 +639,11 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/packages":
                 packages = self.server.targets.packages(data.get("generation"), data.get("category"))
                 self.json_reply(200, {"packages": packages})
+            elif self.path == "/api/app/action":
+                result = self.server.targets.app_action(
+                    data.get("generation"), data.get("package"), data.get("action"),
+                )
+                self.json_reply(200, result)
             else:
                 self.server.targets.input(data)
                 self.json_reply(200, {"ok": True})
@@ -595,6 +691,7 @@ def main():
     source.add_argument("--adb-serial")
     source.add_argument("--relay")
     parser.add_argument("--operator", default=OPERATOR)
+    parser.add_argument("--email", help="Iniciar sesión en el relay mediante correo electrónico verificado")
     parser.add_argument("--device")
     parser.add_argument("--ssh-key", type=Path, default=Path("~/.config/jremote-web/operador.key").expanduser())
     parser.add_argument("--listen", default="127.0.0.1")
@@ -614,7 +711,10 @@ def main():
         if options.adb_serial:
             targets = PanelTargets(adb, android=Android(adb, options.adb_serial, options.adb_serial))
         else:
-            token, key = relay_login(options.relay, options.operator, options.ssh_key)
+            if options.email:
+                token, key = relay_email_login(options.relay, options.email, options.ssh_key)
+            else:
+                token, key = relay_login(options.relay, options.operator, options.ssh_key)
             targets = PanelTargets(adb, relay=(options.relay, token, key), requested=options.device)
         try:
             run_panel(options, targets)

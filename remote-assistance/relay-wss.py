@@ -55,6 +55,15 @@ def authenticated(headers):
                       and (grant["expires"] == 0 or grant["expires"] > int(time.time())))
             if not (same_account or legacy_admin or linked):
                 return None
+            active_session = device.get("activeSession")
+            if isinstance(active_session, dict):
+                if (
+                    active_session.get("revoked")
+                    or int(active_session.get("expiresAt", 0)) <= int(time.time())
+                    or active_session.get("operatorId") != identity
+                    or active_session.get("sessionId") != rec.get("connection")
+                ):
+                    return None
         return digest, rec["port"], rec.get("connection")
     return None
 

@@ -266,6 +266,43 @@ class Integration(unittest.TestCase):
         ghost_names = [row["name"] for row in items if row["name"] == relay.OPERATOR]
         self.assertEqual(ghost_names, [])
 
+    def test_session_grant_scope_expiration_and_revocation_are_enforced(self):
+        # 1. Temporary guest link receives restricted screen_control-only scope and capped expiry.
+        operator = self.email("control@test.example", 40, 41)
+        guest = self.call("guest/enroll", {"name": "Invitado seguro", "publicKey": key(42), "websocket": True})
+        guest_id = relay.public_key(key(42))[1]
+        guest_token = guest["presenceToken"]
+        self.assertFalse(self.call("devices/session", token=guest_token)["active"])
+        code = self.call("pair/new", {"permanent": False}, guest_token)["code"]
+        proof = self.call("pair/claim", {"code": code}, operator)["proof"]
+        self.call("pair/approve", {"code": code, "proof": proof}, guest_token)
+        connected = self.call("connect", {"id": guest_id, "websocket": True}, operator)
+        self.assertEqual(connected["scope"], ["screen_control"])
+        session_info = self.call("devices/session", token=guest_token)
+        self.assertTrue(session_info["active"])
+        self.assertEqual(session_info["session"]["scope"], ["screen_control"])
+        headers = {"Authorization": f"Bearer {operator}", "X-Jremote-Role": "operator"}
+        self.assertIsNotNone(wss.authenticated(headers))
+        # Revoking from the assisted device invalidates both /devices/session and WSS immediately.
+        self.call("devices/revoke-sessions", token=guest_token)
+        self.assertFalse(self.call("devices/session", token=guest_token)["active"])
+        self.assertIsNone(wss.authenticated(headers))
+
+    def test_non_destructive_migration_preserves_legacy_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory)
+            legacy_state = {
+                "devices": {"legacy-dev": {"key": key(50), "port": 27011, "name": "Viejo OPPO", "authorized": True}},
+                "operators": {"legacy-op": {"key": key(51), "token": "a" * 64, "name": "Operador"}},
+            }
+            (state_dir / "state.json").write_text(json.dumps(legacy_state))
+            config = {"ssh": {"host": "test.example", "port": 2223, "fingerprint": "SHA256:" + "A" * 43}, "users": {}}
+            migrated = relay.Relay(config, state_dir)
+            self.assertEqual(migrated.state["schemaVersion"], 2)
+            self.assertIn("legacy-dev", migrated.state["devices"])
+            self.assertEqual(migrated.state["devices"]["legacy-dev"]["account"], relay.DEVICE)
+            self.assertEqual(migrated.state["operators"]["legacy-op"]["account"], relay.OPERATOR)
+
 
 class MailTransport(unittest.TestCase):
     def test_configured_smtp_reuses_sender_and_upgrades_to_tls(self):

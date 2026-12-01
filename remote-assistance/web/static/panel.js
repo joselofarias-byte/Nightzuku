@@ -130,10 +130,11 @@ function setRemoteKeys(value, restoreFocus = false) {
 }
 const controls = [...document.querySelectorAll("[data-key]")];
 const presenceLabels = {
-  ready: "Listo", connecting: "Conectando", adb: "Falta autorización ADB",
+  ready: "Disponible para asistencia", session: "Sesión activa", connecting: "Conectando",
+  unstable: "Conexión inestable", adb: "Falta autorización ADB", consent: "Requiere autorización local",
   network: "Sin conexión de red", notification: "Falta permiso de notificaciones",
-  paused: "Asistencia en pausa", error: "Error del servicio", offline: "Sin conexión",
-  unknown: "Sin reporte del servicio",
+  paused: "Servicio detenido", stopped: "Servicio detenido", error: "Error del servicio",
+  offline: "Sin conexión", controller: "Controlador", unknown: "Sin reporte del servicio",
 };
 
 async function request(path, payload) {
@@ -210,9 +211,12 @@ function applyStatus(data) {
   present.hidden = !item;
   if (item) {
     const details = [presenceLabels[item.status] || presenceLabels.unknown];
+    if (item.protected) details.push("Interfaz protegida");
     if (item.version) details.push("Versión " + item.version);
     if (item.lastSeen) {
-      details.push("Última señal " + new Date(item.lastSeen * 1000).toLocaleString("es-UY"));
+      const age = Math.max(0, Math.floor(Date.now() / 1000) - item.lastSeen);
+      const ago = age < 60 ? `hace ${age} s` : age < 3600 ? `hace ${Math.floor(age / 60)} min` : new Date(item.lastSeen * 1000).toLocaleString("es-UY");
+      details.push("Último latido " + ago);
     }
     present.textContent = details.join(" · ");
   }
