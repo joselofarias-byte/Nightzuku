@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392f51edbac8bcf8e771903251cc5aca5046..7a2b45bd9cc1084077cde853acbff68b4dd74504 100644
+index 6a5a392f51edbac8bcf8e771903251cc5aca5046..86bcdc870e648ae90520da4580d98f4f8473c018 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,11 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -24,8 +24,8 @@ index 6a5a392f51edbac8bcf8e771903251cc5aca5046..7a2b45bd9cc1084077cde853acbff68b
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 26
-+        versionName = "0.9.15-beta"
++        versionCode = 27
++        versionName = "0.9.16-beta"
 +        buildConfigField("String", "ASSIST_DEFAULT_SERVER", buildConfigString(assistDefaultServer.get()))
 +        buildConfigField("String", "ASSIST_TAILNET_SERVER", buildConfigString(assistTailnetServer.get()))
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -5805,10 +5805,10 @@ index b07e3643694e8201e197d71f9bfd71631b2d95cb..6f038aede87fa3257030bfe813cddc29
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2a6ecf351
+index 0000000000000000000000000000000000000000..c824495de646857599ade936e8477a44cfd657d0
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,1884 @@
+@@ -0,0 +1,2012 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -5855,6 +5855,7 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +import androidx.core.widget.doAfterTextChanged
 +import androidx.lifecycle.Lifecycle
 +import androidx.lifecycle.lifecycleScope
++import androidx.lifecycle.repeatOnLifecycle
 +import com.jcraft.jsch.JSchException
 +import com.jcraft.jsch.Session
 +import com.scrcpy.remote.BuildConfig
@@ -5878,6 +5879,7 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +import com.scrcpy.remote.assist.sshError
 +import kotlinx.coroutines.CancellationException
 +import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
 +import kotlinx.coroutines.launch
 +import kotlinx.coroutines.withContext
 +import org.json.JSONObject
@@ -5898,10 +5900,24 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +    private lateinit var localReceive: Button
 +    private lateinit var localConsent: Button
 +    private lateinit var localProfile: Button
-+    private lateinit var localPair: Button
++    private lateinit var pairingText: TextView
++    private lateinit var pairingState: TextView
++    private lateinit var pairReview: Button
++    private lateinit var pairEnable: Button
++    private lateinit var operatorCode: EditText
++    private lateinit var operatorRow: LinearLayout
++    private var currentPair: PairCode? = null
++    private var pairingBusy = false
++    private var guestAttempted = false
++
++    private data class PairCode(
++        val server: String,
++        val code: String,
++        val expires: Long,
++        val request: JSONObject? = null,
++    )
 +    private lateinit var claimPair: Button
 +    private lateinit var emailLogin: Button
-+    private lateinit var guestLogin: Button
 +    private lateinit var refreshInventoryButton: Button
 +    private var hasInventory = false
 +    private lateinit var action: Button
@@ -5962,7 +5978,7 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +        menu = Button(this).apply {
 +            text = "⋮"
 +            textSize = 26f
-+            contentDescription = getString(R.string.assist_menu)
++            contentDescription = getString(R.string.assist_settings_grouped)
 +            setPadding(0, 0, 0, 0)
 +            minWidth = dp(48)
 +            minHeight = dp(48)
@@ -5970,10 +5986,24 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +            background = RippleDrawable(
 +                ColorStateList.valueOf(getColor(R.color.assist_border)), shape(R.color.assist_surface), null,
 +            )
-+            setOnClickListener { openMenu(this) }
++            setOnClickListener { openSettings() }
 +        }
 +        header.addView(menu, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
 +        layout.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(20) })
++        val pairing = layout.card()
++        pairing.addView(label(R.string.assist_pair_your_code, 18f, bold = true))
++        pairingText = label(R.string.assist_pair_no_code, 32f, bold = true).also(pairing::addView)
++        pairingText.typeface = Typeface.MONOSPACE
++        pairingState = label(R.string.assist_pair_preparing, 14f).also(pairing::addView)
++        pairEnable = pairing.button(R.string.assist_guest_login, callback = ::beginGuest)
++        pairReview = pairing.button(R.string.assist_pair_approve, primary = true, callback = ::reviewPair)
++        localProfile = pairing.button(R.string.assist_profile_title, inline = true, callback = ::showAssistedProfile)
++        operatorRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also(pairing::addView)
++        operatorCode = operatorRow.field(R.string.assist_pair_enter,
++            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
++        operatorCode.filters = arrayOf(android.text.InputFilter.LengthFilter(10))
++        claimPair = operatorRow.button(R.string.assist_pair_connect, primary = true) { claimPairing() }
++
 +        inventoryPanel = layout.card()
 +        inventoryPanel.addView(label(R.string.assist_inventory, 22f, bold = true).apply {
 +            ViewCompat.setAccessibilityHeading(this, true)
@@ -5982,14 +6012,11 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +            .also(inventoryPanel::addView)
 +        inventoryRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also(inventoryPanel::addView)
 +        refreshInventoryButton = inventoryPanel.button(R.string.assist_refresh, inline = true, callback = ::refreshDevices)
-+        claimPair = inventoryPanel.button(R.string.assist_pair_enter, inline = true, callback = ::claimPairing)
 +        val local = inventoryPanel.card()
 +        local.addView(label(R.string.assist_this_device, 16f, bold = true))
 +        localState = label(R.string.assist_disabled, 14f, tone = R.color.assist_muted).also(local::addView)
 +        localReceive = local.button(R.string.assist_enable, callback = ::toggleAvailability)
 +        localConsent = local.button(R.string.assist_consent_permissions, inline = true) { showAssistConsent(false) }
-+        localProfile = local.button(R.string.assist_profile_title, inline = true, callback = ::showAssistedProfile)
-+        localPair = local.button(R.string.assist_pair_show, inline = true, callback = ::pairingOptions)
 +
 +
 +        val panel = layout.card().also { signInPanel = it }
@@ -6019,7 +6046,6 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +        }.also { layout.addView(it, layout.indexOfChild(panel)) }
 +        action = panel.button(R.string.assist_sign_in, primary = true, callback = ::submit)
 +        emailLogin = panel.button(R.string.assist_email_login, callback = ::beginEmailLogin)
-+        guestLogin = panel.button(R.string.assist_guest_login, callback = ::beginGuest)
 +        listOf(userInput, passwordInput).forEach { field ->
 +            field.doAfterTextChanged { field.error = null; feedback.visibility = View.GONE }
 +        }
@@ -6037,6 +6063,14 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +        loadRole()
 +        savedInstanceState?.let { rememberSession.isChecked = it.getBoolean("rememberSession", rememberSession.isChecked) }
 +        lifecycleScope.launch { AvailabilityService.status.collect { render() } }
++        lifecycleScope.launch {
++            repeatOnLifecycle(Lifecycle.State.RESUMED) {
++                while (true) {
++                    updatePairCode()
++                    delay(1_000)
++                }
++            }
++        }
 +    }
 +
 +    override fun onResume() {
@@ -6083,7 +6117,7 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +        updateSelectedServer(listOf(server(), login.getString("lastServer", "").orEmpty(), BuildConfig.ASSIST_DEFAULT_SERVER)
 +            .map(RelayLogin::resolveServer).firstOrNull(RelayLogin::validServer).orEmpty())
 +        rememberSession.isChecked = login.getBoolean(
-+            "rememberSession", enrolled() || login.getString("username.${role.name}", "").orEmpty().isNotEmpty(),
++            "rememberSession", true,
 +        )
 +        userInput.setText(if (rememberSession.isChecked) username(role) else "")
 +        passwordInput.setText("")
@@ -6151,13 +6185,11 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +        localReceive.isEnabled = !busy && assistedProfile.remote
 +        localState.textSize = if (assistedProfile.largeText) 19f else 14f
 +        localReceive.textSize = if (assistedProfile.largeText) 18f else 15f
-+        localProfile.visibility = localReceive.visibility
 +        localProfile.text = getString(R.string.assist_profile_current, getString(assistedProfile.preset.title))
 +        localProfile.isEnabled = !busy
-+        localPair.visibility = localReceive.visibility
-+        localPair.isEnabled = !busy
-+        claimPair.visibility = if (enrolled(AssistRole.OPERATOR)) View.VISIBLE else View.GONE
++        operatorRow.visibility = if (enrolled(AssistRole.OPERATOR)) View.VISIBLE else View.GONE
 +        claimPair.isEnabled = !busy
++        renderPairCode()
 +        localConsent.visibility = localReceive.visibility
 +        localConsent.isEnabled = !busy
 +        refreshInventoryButton.isEnabled = !busy
@@ -6172,7 +6204,6 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +        action.visibility = signInHeading.visibility
 +        action.isEnabled = !busy
 +        emailLogin.isEnabled = !busy
-+        guestLogin.isEnabled = !busy
 +        menu.isEnabled = !busy
 +    }
 +
@@ -6231,6 +6262,9 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +
 +    private fun installSession(response: JSONObject, host: String, username: String, name: String,
 +        remember: Boolean, legacyIdentity: AssistRole, identityScope: String = "") {
++        currentPair = null
++        nextPairPoll = 0
++        guestAttempted = false
 +        val grants = response.optJSONObject("permissions")
 +        val operatorGrant = if (grants == null) response.takeIf { it.has("token") }
 +            else grants.optJSONObject(account(AssistRole.OPERATOR))
@@ -6278,6 +6312,8 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +    }
 +
 +    private fun logOut() {
++        currentPair = null
++        guestAttempted = false
 +        AssistConsent.revoke(this)
 +        RelaySession.temporary = null
 +        preferences.clearReceiver()
@@ -6977,28 +7013,131 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +            }.show()
 +    }
 +
++    private suspend fun enrollGuest(host: String) {
++        val scope = "guest:$host:${java.util.UUID.randomUUID()}"
++        val name = login.getString("deviceName", Build.MODEL).orEmpty().trim().take(60).ifBlank { "Android" }
++        val response = withContext(Dispatchers.IO) {
++            val key = AssistSsh.publicKey(applicationContext, AssistRole.DEVICE, scope)
++            RelayLogin.request(host, "guest/enroll", JSONObject().put("publicKey", key)
++                .put("name", name).put("websocket", true))
++        }
++        if (enrolled(AssistRole.DEVICE)) return
++        if (enrolled(AssistRole.OPERATOR)) {
++            val profile = RelayLogin.profile(response, host, account(AssistRole.DEVICE)).copy(identityScope = scope)
++            val temporary = RelaySession.temporary
++            if (temporary != null) RelaySession.temporary = temporary.copy(receiver = profile)
++            else {
++                preferences.save(AssistRole.DEVICE, profile)
++                login.edit().putString("server.DEVICE", host).putString("username.DEVICE", "paired-guest")
++                    .putBoolean("singleSession", true).apply()
++            }
++        } else {
++            installSession(JSONObject().put("permissions", JSONObject().put(account(AssistRole.DEVICE), response)),
++                host, "paired-guest", name, true, AssistRole.DEVICE, scope)
++        }
++    }
++
 +    private fun beginGuest() {
-+        val host = selectedServer
-+        if (!RelayLogin.usesWebSocket(host)) {
++        if (!RelayLogin.usesWebSocket(selectedServer)) {
 +            message(R.string.assist_pair_needs_https)
 +            return
 +        }
-+        AlertDialog.Builder(this).setTitle(R.string.assist_guest_login)
-+            .setMessage(R.string.assist_guest_detail)
-+            .setNegativeButton(android.R.string.cancel, null)
-+            .setPositiveButton(R.string.assist_pair_continue) { _, _ ->
-+                runNetwork {
-+                    val scope = "guest:$host:${java.util.UUID.randomUUID()}"
-+                    val name = login.getString("deviceName", Build.MODEL).orEmpty().trim().take(60).ifBlank { "Android" }
-+                    val response = withContext(Dispatchers.IO) {
-+                        val key = AssistSsh.publicKey(applicationContext, AssistRole.DEVICE, scope)
-+                        RelayLogin.request(host, "guest/enroll", JSONObject().put("publicKey", key)
-+                            .put("name", name).put("websocket", true))
-+                    }
-+                    installSession(JSONObject().put("permissions", JSONObject().put(account(AssistRole.DEVICE), response)),
-+                        host, "paired-guest", name, true, AssistRole.DEVICE, scope)
-+                    loadInventory()
-+                    pairingOptions()
++        runNetwork {
++            enrollGuest(selectedServer)
++            loadInventory()
++        }
++    }
++
++    private var nextPairPoll = 0L
++    private var pairFailed = false
++
++    private fun renderPairCode() {
++        val host = server(AssistRole.DEVICE)
++        val allowed = AssistedProfile.read(this).remote
++        val pair = currentPair?.takeIf {
++            allowed && it.server == host && it.expires > android.os.SystemClock.elapsedRealtime()
++        }
++        pairingText.text = pair?.code ?: getString(R.string.assist_pair_no_code)
++        val remaining = ((pair?.expires ?: 0L) - android.os.SystemClock.elapsedRealtime() + 999) / 1000
++        pairingState.text = when {
++            !allowed -> getString(R.string.assist_profile_remote_disabled)
++            pair?.request != null -> getString(R.string.assist_pair_waiting_approval)
++            pair != null -> getString(R.string.assist_pair_countdown, remaining / 60, remaining % 60)
++            pairFailed -> getString(R.string.assist_pair_unavailable)
++            host.isNotBlank() && !RelayLogin.usesWebSocket(host) -> getString(R.string.assist_pair_needs_https)
++            host.isBlank() && !pairingBusy -> getString(R.string.assist_pair_enable_hint)
++            else -> getString(R.string.assist_pair_preparing)
++        }
++        pairEnable.visibility = if (allowed && host.isBlank() && !pairingBusy) View.VISIBLE else View.GONE
++        pairEnable.isEnabled = !busy
++        pairReview.visibility = if (pair?.request != null) View.VISIBLE else View.GONE
++        pairReview.isEnabled = !busy
++    }
++
++    private suspend fun updatePairCode() {
++        if (busy || !AssistedProfile.read(this).remote ||
++            AppLock(this).mode != AppLock.Mode.OFF && !AppLock.unlocked) return
++        val now = android.os.SystemClock.elapsedRealtime()
++        renderPairCode()
++        if (now < nextPairPoll) return
++        nextPairPoll = now + 4_000
++        pairingBusy = true
++        try {
++            if (!enrolled(AssistRole.DEVICE) && canAdminister() && !guestAttempted &&
++                RelayLogin.usesWebSocket(server(AssistRole.OPERATOR))) {
++                guestAttempted = true
++                enrollGuest(server(AssistRole.OPERATOR))
++            }
++            val host = server(AssistRole.DEVICE)
++            if (!enrolled(AssistRole.DEVICE) || !RelayLogin.usesWebSocket(host)) return
++            val pair = currentPair?.takeIf { it.server == host && it.expires > now }
++            if (pair == null) {
++                val reply = receiverRequest("pair/new", JSONObject().put("permanent", false))
++                currentPair = readPair(host, reply)
++            } else if (pair.request == null) {
++                val pending = receiverRequest("pair/check", JSONObject().put("code", pair.code))
++                if (pending.has("proof")) currentPair = pair.copy(request = pending)
++            }
++            pairFailed = false
++        } catch (error: CancellationException) {
++            throw error
++        } catch (error: Exception) {
++            if (error is LoginException && error.status == 404) currentPair = null
++            pairFailed = true
++            nextPairPoll = now + 15_000
++        } finally {
++            pairingBusy = false
++            render()
++        }
++    }
++
++    private fun readPair(host: String, response: JSONObject): PairCode {
++        val lifetime = response.getLong("validFor").coerceIn(1, 300)
++        return PairCode(host, response.getString("code"),
++            android.os.SystemClock.elapsedRealtime() + lifetime * 1000)
++    }
++
++    private fun reviewPair() {
++        val pair = currentPair ?: return
++        val pending = pair.request ?: return
++        val proof = pending.getString("proof")
++        AlertDialog.Builder(this).setTitle(R.string.assist_pair_approve)
++            .setMessage(getString(R.string.assist_pair_compare, pending.getString("name"), proof))
++            .setNegativeButton(R.string.assist_consent_decline) { _, _ ->
++                currentPair = null
++                nextPairPoll = 0
++                renderPairCode()
++            }
++            .setPositiveButton(R.string.assist_pair_approve) { _, _ ->
++                if (currentPair != pair || !AssistedProfile.read(this).remote ||
++                    pair.expires <= android.os.SystemClock.elapsedRealtime()) {
++                    message(R.string.assist_pair_unavailable)
++                } else runNetwork {
++                    receiverRequest("pair/approve", JSONObject().put("code", pair.code).put("proof", proof))
++                    currentPair = null
++                    nextPairPoll = 0
++                    message(R.string.assist_pair_approved)
++                    enableAvailability()
 +                }
 +            }.show()
 +    }
@@ -7021,6 +7160,8 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +                        .setPositiveButton(R.string.assist_pair_remove) { _, _ ->
 +                            runNetwork {
 +                                receiverRequest("pair/revoke", JSONObject())
++                                currentPair = null
++                                nextPairPoll = 0
 +                                message(R.string.assist_pair_removed)
 +                            }
 +                        }.show()
@@ -7059,35 +7200,9 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +    private fun createPairing(permanent: Boolean, password: String = "") {
 +        runNetwork {
 +            val response = receiverRequest("pair/new", JSONObject().put("permanent", permanent).put("password", password))
-+            showPairCode(response.getString("code"), response.getString("id"))
++            currentPair = readPair(server(AssistRole.DEVICE), response)
++            pairFailed = false
 +        }
-+    }
-+
-+    private fun showPairCode(code: String, device: String) {
-+        AlertDialog.Builder(this).setTitle(R.string.assist_pair_show)
-+            .setMessage(getString(R.string.assist_pair_code, code, device))
-+            .setNegativeButton(android.R.string.cancel, null)
-+            .setPositiveButton(R.string.assist_pair_check) { _, _ ->
-+                val request = JSONObject().put("code", code)
-+                runNetwork {
-+                    val item = receiverRequest("pair/check", request)
-+                    if (!item.has("proof")) {
-+                        Toast.makeText(this, R.string.assist_pair_wait, Toast.LENGTH_SHORT).show()
-+                        showPairCode(code, device)
-+                    } else {
-+                        val proof = item.getString("proof")
-+                        AlertDialog.Builder(this).setTitle(R.string.assist_pair_approve)
-+                            .setMessage(getString(R.string.assist_pair_compare, item.getString("name"), proof))
-+                            .setNegativeButton(android.R.string.cancel, null)
-+                            .setPositiveButton(R.string.assist_pair_approve) { _, _ ->
-+                                runNetwork {
-+                                    receiverRequest("pair/approve", request.put("proof", proof))
-+                                    message(R.string.assist_pair_approved)
-+                                }
-+                            }.show()
-+                    }
-+                }
-+            }.show()
 +    }
 +
 +    private fun claimPairing() {
@@ -7095,21 +7210,18 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +            message(R.string.assist_pair_needs_https)
 +            return
 +        }
-+        val fields = dialogFields()
-+        val code = fields.field(R.string.assist_pair_enter, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
-+        AlertDialog.Builder(this).setTitle(R.string.assist_pair_enter).setView(fields)
-+            .setNegativeButton(android.R.string.cancel, null)
-+            .setPositiveButton(R.string.assist_pair_continue) { _, _ ->
-+                val value = code.text.toString().trim().uppercase(java.util.Locale.ROOT)
-+                if (!value.matches(Regex("[A-Z2-9]{10}"))) {
-+                    message(R.string.assist_pair_code_invalid)
-+                } else runNetwork {
-+                    val response = accountRequest("pair/claim", JSONObject().put("code", value))
-+                    AlertDialog.Builder(this).setTitle(R.string.assist_pair_enter)
-+                        .setMessage(getString(R.string.assist_pair_confirmation, response.getString("proof")))
-+                        .setPositiveButton(R.string.close, null).show()
-+                }
-+            }.show()
++        val value = operatorCode.text.toString().trim().uppercase(Locale.ROOT)
++        if (!value.matches(Regex("[A-Z2-9]{10}"))) {
++            operatorCode.error = getString(R.string.assist_pair_code_invalid)
++            return
++        }
++        runNetwork {
++            val response = accountRequest("pair/claim", JSONObject().put("code", value))
++            operatorCode.text.clear()
++            AlertDialog.Builder(this).setTitle(R.string.assist_pair_enter)
++                .setMessage(getString(R.string.assist_pair_confirmation, response.getString("proof")))
++                .setPositiveButton(R.string.close, null).show()
++        }
 +    }
 +
 +    private fun loadAccounts() = runNetwork { showAccounts(accountRequest("accounts", JSONObject())) }
@@ -7342,59 +7454,75 @@ index 0000000000000000000000000000000000000000..db66c32b904b8561eb951de150fe2cc2
 +    private fun canAdminister(): Boolean =
 +        enrolled(AssistRole.OPERATOR) && (RelaySession.temporary?.admin ?: login.getBoolean("admin", false))
 +
-+    private fun openMenu(anchor: View) {
++    private fun openSettings() {
 +        if (busy) return
-+        val popup = PopupMenu(this, anchor)
-+        if (canAdminister()) {
-+            popup.menu.add(0, R.string.assist_accounts, 0, R.string.assist_accounts)
-+            popup.menu.add(0, R.string.assist_create_account, 1, R.string.assist_create_account)
-+        }
-+        popup.menu.add(0, R.string.assist_local_lock, 1, R.string.assist_local_lock)
-+        if (AppLock(this).mode != AppLock.Mode.OFF) popup.menu.add(0, R.string.assist_lock_now, 2, R.string.assist_lock_now)
-+        popup.menu.add(0, R.string.assist_server_settings, 5, R.string.assist_server_settings)
-+        popup.menu.add(0, R.string.assist_help, 6, R.string.assist_help)
-+        val assistedProfile = AssistedProfile.read(this)
-+        if (assistedProfile.alerts) popup.menu.add(0, R.string.alerts_title, 7, R.string.alerts_title)
-+        if (assistedProfile.care) popup.menu.add(0, R.string.care_title, 8, R.string.care_title)
-+        if (enrolled(AssistRole.DEVICE)) popup.menu.add(0, R.string.assist_home_title, 9, R.string.assist_home_title)
-+        popup.menu.add(0, R.string.assist_device_tools, 10, R.string.assist_device_tools)
-+        popup.menu.add(0, R.string.assist_local_devices, 11, R.string.assist_local_devices)
-+        popup.menu.add(0, R.string.assist_local_adb_setup, 12, R.string.assist_local_adb_setup)
-+        popup.menu.add(0, R.string.backup_title, 11, R.string.backup_title)
-+        if (enrolled(AssistRole.OPERATOR)) {
-+            popup.menu.add(0, R.string.assist_cloud_backup, 13, R.string.assist_cloud_backup)
-+        }
-+        if (enrolled()) popup.menu.add(0, R.string.assist_sign_out, 99, R.string.assist_sign_out)
-+        popup.setOnMenuItemClickListener { item ->
-+            when (item.itemId) {
-+                R.string.assist_accounts -> loadAccounts()
-+                R.string.assist_create_account -> editAccount(null)
-+                R.string.assist_local_lock -> verifyLockSettings()
-+                R.string.assist_home_title -> showAssistedHomeSettings()
-+                R.string.assist_device_tools -> showDeviceTools()
-+                R.string.assist_local_devices -> startActivity(Intent(this, MainActivity::class.java))
-+                R.string.assist_local_adb_setup -> showLocalAdbStatus()
-+                R.string.backup_title -> startActivity(Intent(this, com.scrcpy.remote.alerts.CareBackupActivity::class.java))
-+                R.string.assist_cloud_backup -> showCloudBackup()
-+                R.string.assist_lock_now -> {
-+                    AppLock.unlocked = false
-+                    AppLock.opening = true
-+                    findViewById<View>(android.R.id.content).visibility = View.INVISIBLE
-+                    startActivity(android.content.Intent(this, AssistLockActivity::class.java))
-+                }
-+                R.string.assist_sign_out -> AlertDialog.Builder(this)
-+                    .setTitle(R.string.assist_sign_out).setMessage(R.string.assist_sign_out_confirm)
-+                    .setNegativeButton(android.R.string.cancel, null)
-+                    .setPositiveButton(R.string.assist_sign_out) { _, _ -> logOut() }.show()
-+                R.string.assist_server_settings -> configureServers()
-+                R.string.care_title -> startActivity(Intent(this, com.scrcpy.remote.alerts.CareActivity::class.java))
-+                R.string.alerts_title -> startActivity(Intent(this, com.scrcpy.remote.alerts.AlertSettingsActivity::class.java))
-+                R.string.assist_help -> AlertDialog.Builder(this).setTitle(R.string.assist_help)
++        settingsSection(R.string.assist_settings_grouped, listOf(
++            R.string.assist_settings_permissions to ::showPermissionSettings,
++            R.string.assist_settings_connection to ::showConnectionSettings,
++            R.string.assist_settings_account to ::showAccountSettings,
++            R.string.assist_help to {
++                AlertDialog.Builder(this).setTitle(R.string.assist_help)
 +                    .setMessage(R.string.assist_help_body).setPositiveButton(R.string.close, null).show()
-+            }
-+            true
++            },
++        ))
++    }
++
++    private fun settingsSection(@StringRes title: Int, options: List<Pair<Int, () -> Unit>>) {
++        AlertDialog.Builder(this).setTitle(title)
++            .setItems(options.map { getString(it.first) }.toTypedArray()) { _, index -> options[index].second() }
++            .setNegativeButton(R.string.close, null).show()
++    }
++
++    private fun showPermissionSettings() {
++        val profile = AssistedProfile.read(this)
++        val items = buildList<Pair<Int, () -> Unit>> {
++            add(R.string.assist_profile_title to ::showAssistedProfile)
++            if (enrolled(AssistRole.DEVICE)) add(R.string.assist_consent_permissions to { showAssistConsent(false) })
++            add(R.string.assist_consent_android to {
++                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
++                    android.net.Uri.fromParts("package", packageName, null)))
++            })
++            if (profile.alerts) add(R.string.alerts_title to {
++                startActivity(Intent(this@RemoteAssistActivity, com.scrcpy.remote.alerts.AlertSettingsActivity::class.java))
++            })
++            if (profile.care) add(R.string.care_title to {
++                startActivity(Intent(this@RemoteAssistActivity, com.scrcpy.remote.alerts.CareActivity::class.java))
++            })
++            add(R.string.assist_local_lock to ::verifyLockSettings)
++            if (AppLock(this@RemoteAssistActivity).mode != AppLock.Mode.OFF) add(R.string.assist_lock_now to {
++                AppLock.unlocked = false
++                AppLock.opening = true
++                findViewById<View>(android.R.id.content).visibility = View.INVISIBLE
++                startActivity(Intent(this@RemoteAssistActivity, AssistLockActivity::class.java))
++            })
 +        }
-+        popup.show()
++        settingsSection(R.string.assist_settings_permissions, items)
++    }
++
++    private fun showConnectionSettings() {
++        settingsSection(R.string.assist_settings_connection, buildList {
++            add(R.string.assist_server_settings to ::configureServers)
++            add(R.string.assist_local_devices to { startActivity(Intent(this@RemoteAssistActivity, MainActivity::class.java)) })
++            add(R.string.assist_local_adb_setup to ::showLocalAdbStatus)
++            add(R.string.assist_device_tools to ::showDeviceTools)
++            if (enrolled(AssistRole.DEVICE)) {
++                add(R.string.assist_home_title to ::showAssistedHomeSettings)
++                add(R.string.assist_pair_advanced to ::pairingOptions)
++            }
++        })
++    }
++
++    private fun showAccountSettings() {
++        settingsSection(R.string.assist_settings_account, buildList {
++            if (canAdminister()) {
++                add(R.string.assist_accounts to ::loadAccounts)
++                add(R.string.assist_create_account to { editAccount(null) })
++            }
++            add(R.string.backup_title to {
++                startActivity(Intent(this@RemoteAssistActivity, com.scrcpy.remote.alerts.CareBackupActivity::class.java))
++            })
++            if (enrolled(AssistRole.OPERATOR)) add(R.string.assist_cloud_backup to ::showCloudBackup)
++        })
 +    }
 +
 +    private fun showDeviceTools() {
@@ -7789,10 +7917,10 @@ index 0000000000000000000000000000000000000000..6a3d93549cf445015603b232a8ac7669
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000000000000000000000000000000000000..33c15fdf31c4d91044bbce4c8f921e26e0b6c3c1
+index 0000000000000000000000000000000000000000..66324daa34802b324e6001645c9a0dd8fc0f8848
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,416 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -8158,7 +8286,7 @@ index 0000000000000000000000000000000000000000..33c15fdf31c4d91044bbce4c8f921e26
 +    <string name="assist_profile_bulk_hint">Guardá para aplicar los permisos seleccionados.</string>
 +    <string name="assist_profile_large">Agrandar los controles de asistencia</string>
 +    <string name="assist_profile_remote_disabled">La asistencia remota está deshabilitada en este perfil.</string>
-+    <string name="assist_profile_remote_only">Solo asistencia remota</string>
++    <string name="assist_profile_remote_only">Solo acceso</string>
 +    <string name="assist_email_login">Ingresar con correo</string>
 +    <string name="assist_email_field">Correo electrónico</string>
 +    <string name="assist_email_send">Enviar código</string>
@@ -8195,6 +8323,19 @@ index 0000000000000000000000000000000000000000..33c15fdf31c4d91044bbce4c8f921e26
 +    <string name="assist_pair_approved">Vínculo autorizado. El controlador ya puede actualizar su lista de equipos.</string>
 +    <string name="assist_pair_code_invalid">Ingresá los 10 caracteres del código.</string>
 +    <string name="assist_pair_confirmation">Confirmación: %1$s\n\nCompará este número con el del equipo asistido. Cuando apruebes allí, actualizá tu lista de equipos.</string>
++    <string name="assist_settings_grouped">Ajustes</string>
++    <string name="assist_settings_permissions">Permisos y seguridad</string>
++    <string name="assist_settings_connection">Conexión y dispositivo</string>
++    <string name="assist_settings_account">Cuenta y respaldos</string>
++    <string name="assist_pair_your_code">Tu código de asistencia</string>
++    <string name="assist_pair_no_code">—</string>
++    <string name="assist_pair_preparing">Preparando el código…</string>
++    <string name="assist_pair_enable_hint">Habilitá la recepción de asistencia en este teléfono.</string>
++    <string name="assist_pair_countdown">Se renueva en %1$d:%2$02d</string>
++    <string name="assist_pair_waiting_approval">Hay una solicitud de asistencia pendiente.</string>
++    <string name="assist_pair_unavailable">El código no está disponible. Volveremos a intentar.</string>
++    <string name="assist_pair_connect">Conectar por código</string>
++    <string name="assist_pair_advanced">Vínculos permanentes y revocación</string>
 +</resources>
 diff --git a/app/src/main/res/values/compact_controls_strings.xml b/app/src/main/res/values/compact_controls_strings.xml
 index 1d88699c463bef82d44bd5fa28efeae3e8ca0a68..2d77dc895949f5a51f03795f8d49345f315c777a 100644
