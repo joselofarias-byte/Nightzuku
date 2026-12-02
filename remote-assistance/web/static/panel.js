@@ -293,9 +293,57 @@ async function refreshStatus(initial = false) {
     if (initial || error.status === 401) showLogin(initial ? "" : error.message);
     else $("directory").textContent = error.message;
   } finally {
+    refreshHelpRequests();
     clearTimeout(directoryTimer);
     if (active) directoryTimer = setTimeout(refreshStatus, 8000);
   }
+}
+
+let activeHelpRequestId = "";
+async function refreshHelpRequests() {
+  if (!active) return;
+  const list = $("help-requests-list");
+  const att = $("help-quick-attending");
+  const q5 = $("help-quick-5m");
+  if (!list || !att || !q5) return;
+  try {
+    const resp = await request("/api/help-requests");
+    const payload = await resp.json();
+    const rows = Array.isArray(payload.requests) ? payload.requests : [];
+    const latest = rows.slice().reverse().find((r) => !["resolved", "cancelled", "expired"].includes(r.status)) || rows[rows.length - 1];
+    activeHelpRequestId = latest ? latest.id : "";
+    att.disabled = !activeHelpRequestId;
+    q5.disabled = !activeHelpRequestId;
+    list.replaceChildren(...rows.slice(-5).reverse().map((r) => {
+      const li = document.createElement("li");
+      li.textContent = `${r.fromName || r.fromAccount} · [${r.priority}] · ${r.status} · ${r.message || r.problemCode || ""}`;
+      return li;
+    }));
+    if (!rows.length && $("help-feedback")) {
+      $("help-feedback").textContent = currentLang === "en" ? "No help requests yet." : "Sin solicitudes de ayuda activas.";
+    }
+  } catch {
+    att.disabled = true;
+    q5.disabled = true;
+  }
+}
+
+async function sendQuickHelpReply(textEs, textEn) {
+  if (!activeHelpRequestId) return;
+  const msg = currentLang === "en" ? textEn : textEs;
+  try {
+    await request("/api/help-reply", { id: activeHelpRequestId, text: msg, status: "accepted" });
+    if ($("help-feedback")) $("help-feedback").textContent = msg;
+    await refreshHelpRequests();
+  } catch (error) {
+    if ($("help-feedback")) $("help-feedback").textContent = error.message;
+  }
+}
+if ($("help-quick-attending")) {
+  $("help-quick-attending").addEventListener("click", () => sendQuickHelpReply("Ya te atiendo.", "On it right now."));
+}
+if ($("help-quick-5m")) {
+  $("help-quick-5m").addEventListener("click", () => sendQuickHelpReply("Dame cinco minutos.", "Give me five minutes."));
 }
 
 phone.addEventListener("change", updateControls);

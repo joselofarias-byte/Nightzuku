@@ -54,7 +54,7 @@ probe() {
     result=$(curl -sS --retry 4 --retry-connrefused --retry-delay 1 --max-time 4 -o /dev/null -w '%{http_code}' \
         'http://127.0.0.1:17666/jremote/health')
     [[ "$result" == 200 ]]
-    printf 'API local 0.9.20-beta lista; /health OK y acceso anónimo a emparejamiento y sesiones rechazado.\n'
+    printf 'API local 0.9.21-beta lista; /health OK y acceso anónimo a emparejamiento y sesiones rechazado.\n'
     if systemctl cat jremote-wss.service >/dev/null 2>&1; then
         systemctl is-active --quiet jremote-wss.service
         result=$(curl -sS --retry 4 --retry-connrefused --retry-delay 1 --max-time 4 -o /dev/null -w '%{http_code}' 'http://127.0.0.1:17667/jremote/tunnel')
@@ -237,7 +237,8 @@ PY
 /usr/bin/python3 "$src/test-relay-015.py"
 install -d -m 0700 "$archive"
 install -d -m 0750 "$state/updates" "$state/security"
-backup=$(mktemp -d "$archive/pre-0.9.20-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
+install -d -m 0700 "$state/files"
+backup=$(mktemp -d "$archive/pre-0.9.21-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
 install -m 0600 "$config/relay-login.py" "$config/relay-wss.py" "$state/state.json" "$backup/"
 if [[ -f "$auto_dropin" ]]; then
     install -m 0600 "$auto_dropin" "$backup/mail-auto.conf"
@@ -270,4 +271,4 @@ systemctl daemon-reload
 systemctl restart jremote-login.service jremote-wss.service
 probe
 trap - ERR
-printf 'Relay 0.9.20-beta instalado.\n'
+printf 'Relay 0.9.21-beta instalado.\n'

@@ -7,7 +7,11 @@ on:
         type: boolean
         default: false
   push:
-    branches: [feature/remote-assistance-prototype]
+    branches: ['feature/remote-assistance-*']
+    paths:
+      - '.github/workflows/remote-client.yml'
+      - 'remote-assistance/**'
+  pull_request:
     paths:
       - '.github/workflows/remote-client.yml'
       - 'remote-assistance/**'

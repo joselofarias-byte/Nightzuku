@@ -483,6 +483,33 @@ class PanelTargets:
             self.refresh(force=True)
             return self._status_locked()
 
+    def help_requests(self):
+        if not self.relay:
+            return {"requests": [], "relay": False}
+        host, token, _ = self.relay
+        res = relay_request(host, "help/requests/list", {"direction": "received"}, token)
+        requests = res.get("requests", [])
+        for req in requests:
+            if req.get("status") == "sent" and isinstance(req.get("id"), str):
+                with contextlib.suppress(PanelError):
+                    relay_request(host, "help/requests/ack", {"id": req["id"], "state": "received"}, token)
+                    req["status"] = "received"
+        return {"requests": requests, "relay": True}
+
+    def reply_help_request(self, request_id, text, status="accepted"):
+        if not self.relay:
+            raise PanelError("Las solicitudes de ayuda requieren conexión al relay.")
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise PanelError("Selecciona una solicitud válida.")
+        if not isinstance(text, str) or not text.strip():
+            raise PanelError("Indica un mensaje de respuesta.")
+        host, token, _ = self.relay
+        payload = {"id": request_id.strip(), "kind": "quick_reply", "text": text.strip()[:400]}
+        if status in ("accepted", "scheduled", "in_progress", "resolved"):
+            payload["status"] = status
+        res = relay_request(host, "help/requests/reply", payload, token)
+        return {"request": res.get("request", {})}
+
     def checked_target(self, generation):
         if type(generation) is not int or generation != self.generation:
             raise TargetChanged("El teléfono seleccionado cambió. Actualiza la vista.")
@@ -575,7 +602,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, (HOME / "static" / resource[0]).read_bytes(), resource[1])
             return
         path, _, query = self.path.partition("?")
-        if path not in ("/api/status", "/api/frame"):
+        if path not in ("/api/status", "/api/frame", "/api/help-requests"):
             self.json_reply(404, {"error": "Ruta desconocida."})
             return
         if not self.authorized():
@@ -584,6 +611,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/status":
                 self.json_reply(200, self.server.targets.status())
+            elif path == "/api/help-requests":
+                self.json_reply(200, self.server.targets.help_requests())
             else:
                 generation = urllib.parse.parse_qs(query, max_num_fields=8).get("generation", [""])[0]
                 revision = int(generation) if re.fullmatch(r"[0-9]{1,16}", generation) else None
@@ -622,6 +651,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in (
             "/api/input", "/api/device", "/api/device/rename", "/api/device/remove",
             "/api/release", "/api/diagnostics", "/api/packages", "/api/app/action",
+            "/api/help-reply",
         ):
             self.json_reply(404, {"error": "Ruta desconocida."})
             return
@@ -636,6 +666,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_reply(200, self.server.targets.rename_device(data.get("id"), data.get("name")))
             elif self.path == "/api/device/remove":
                 self.json_reply(200, self.server.targets.remove_device(data.get("id")))
+            elif self.path == "/api/help-reply":
+                self.json_reply(200, self.server.targets.reply_help_request(
+                    data.get("id"), data.get("text"), data.get("status", "accepted"),
+                ))
             elif self.path == "/api/release":
                 self.server.targets.release(data.get("generation"))
                 self.json_reply(200, self.server.targets.status())

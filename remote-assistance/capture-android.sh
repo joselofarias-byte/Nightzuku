@@ -61,6 +61,37 @@ def open_home():
     adb("shell", "am", "force-stop", "com.jolufasoft.remote")
     adb("shell", "am", "start", "-W", "-n",
         "com.jolufasoft.remote/com.scrcpy.remote.ui.AssistLauncherActivity")
+    ensure_unlocked()
+
+def ensure_unlocked():
+    for _ in range(4):
+        current = list(tree().iter("node"))
+        texts = {" ".join(n.get("text", "").split()).casefold() for n in current if n.get("text")}
+        edits = [n for n in current if n.get("class") == "android.widget.EditText" and n.get("enabled") == "true"]
+        if any("protege jolufasoft remote" in t for t in texts) and len(edits) >= 2:
+            for e in edits[:2]:
+                tap_node(e)
+                adb("shell", "input", "text", "246810")
+            tap("Guardar protección")
+            time.sleep(.6)
+            continue
+        if any("está bloqueado" in t or "esta bloqueado" in t for t in texts) and edits:
+            tap_node(edits[0])
+            adb("shell", "input", "text", "246810")
+            tap("Desbloquear")
+            time.sleep(.6)
+            continue
+        break
+
+def ensure_advanced_mode():
+    tap("Ajustes")
+    current = list(tree().iter("node"))
+    if any("ajustes avanzados" in n.get("text", "").casefold() for n in current):
+        adb("shell", "input", "keyevent", "4")
+        return
+    tap("Modo de interfaz")
+    tap("Modo avanzado")
+    time.sleep(.4)
 
 def tap(label):
     tap_node(wait_for(label, exact=True, interactive=True))
@@ -121,6 +152,7 @@ adb("shell", "chmod", "770", prefs)
 adb("shell", "chmod", "660", prefs + "/relay_login.xml", prefs + "/remote_assistance.xml")
 adb("shell", "restorecon", "-R", prefs)
 adb("shell", "am", "start", "-W", "-n", package + "/com.scrcpy.remote.ui.AssistLauncherActivity")
+ensure_unlocked()
 shot("15-operador", "Tu código de asistencia")
 wait_for("Conectar por código", exact=True)
 seek("Activar asistencia permanente")
@@ -215,6 +247,7 @@ assert_hidden("Nombre del teléfono", "Servidor · Oracle · JolufaSoft ▾", "D
 tap("Ingresar con usuario y contraseña")
 wait_for("Recordar mi sesión")
 open_home()
+ensure_advanced_mode()
 tap("Ajustes")
 tap("Ajustes avanzados")
 tap("Configuración de servidores")
@@ -285,4 +318,15 @@ adb("shell", "input", "keyevent", "4")
 seek("Elegir aplicaciones")
 tap("Elegir aplicaciones")
 shot("19-selector-de-aplicaciones", "Aplicaciones seleccionadas")
+open_home()
+tap("Ajustes")
+tap("Acerca de JolufaSoft Remote")
+shot("31-acerca-de", "Cerca, estés donde estés.")
+adb("shell", "input", "keyevent", "4")
+open_home()
+tap("Seguridad del dispositivo")
+shot("30-seguridad-dispositivo", "Seguridad del dispositivo")
+open_home()
+adb("shell", "am", "start", "-W", "-n", package + "/com.scrcpy.remote.ui.OneTapHelpActivity")
+shot("29-asistencia-un-toque", "Asistencia a un toque")
 PY

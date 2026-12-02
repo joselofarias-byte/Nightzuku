@@ -98,9 +98,11 @@
       <section class="diagnostics" aria-labelledby="help-center-title">
         <h2 id="help-center-title" data-i18n="helpCenterTitle">Asistencia a un toque</h2>
         <p class="hint" data-i18n="helpCenterHint">Solicitudes de ayuda de contactos de confianza (🔴 Urgente · 🟠 Importante · 🟡 Cuando puedas · 🟢 Sin apuro · 📅 Programar).</p>
+        <ul id="help-requests-list" class="hint" aria-live="polite"></ul>
+        <p id="help-feedback" class="hint" role="status"></p>
         <div class="utility">
-          <button type="button" id="help-quick-attending" data-i18n="quickAttending">Ya te atiendo</button>
-          <button type="button" id="help-quick-5m" data-i18n="quick5m">Dame 5 min</button>
+          <button type="button" id="help-quick-attending" data-i18n="quickAttending" disabled>Ya te atiendo</button>
+          <button type="button" id="help-quick-5m" data-i18n="quick5m" disabled>Dame 5 min</button>
         </div>
       </section>
       <p class="feedback" id="control-feedback" role="status"></p>

@@ -41,6 +41,11 @@ git -C "$workdir" apply "$source_dir/android-client.patch"
 
 (
     cd "$workdir"
+    if [[ "$(uname -m)" == "aarch64" ]] && command -v aapt2 >/dev/null 2>&1; then
+        gradle_args+=("-Pandroid.aapt2FromMavenOverride=$(command -v aapt2)")
+    elif [[ "$(uname -m)" == "aarch64" && -x /data/data/com.termux/files/usr/bin/aapt2 ]]; then
+        gradle_args+=("-Pandroid.aapt2FromMavenOverride=/data/data/com.termux/files/usr/bin/aapt2")
+    fi
     ANDROID_HOME="$sdk" ./gradlew --no-daemon \
         "${gradle_args[@]}" :app:testDebugUnitTest :libadb:testDebugUnitTest ":app:assemble${variant^}"
 )
@@ -62,7 +67,15 @@ case "$mode" in
         fi
         ;;
 esac
-badging=$("$sdk/build-tools/36.0.0/aapt" dump badging "$apk")
+if command -v aapt2 >/dev/null 2>&1; then
+    badging=$(aapt2 dump badging "$apk")
+elif [[ -x /data/data/com.termux/files/usr/bin/aapt2 ]]; then
+    badging=$(/data/data/com.termux/files/usr/bin/aapt2 dump badging "$apk")
+elif [[ -x "$sdk/build-tools/36.0.0/aapt2" ]]; then
+    badging=$("$sdk/build-tools/36.0.0/aapt2" dump badging "$apk")
+else
+    badging=$("$sdk/build-tools/36.0.0/aapt" dump badging "$apk")
+fi
 version=$(sed -nE "s/^package: .*versionName='([^']+)'.*/\1/p" <<<"$badging")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta)?$ ]]
 filename="JolufaSoft-Remote-$version-$mode.apk"

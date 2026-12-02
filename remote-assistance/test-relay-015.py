@@ -505,7 +505,8 @@ class Integration(unittest.TestCase):
 
         # Connect #1 (uses 1 of 2); immediate reconnect within 45s does NOT consume a 2nd session
         c1 = self.call("connect", {"id": owner_dev_id, "websocket": True}, helper_tok)
-        self.assertEqual(c1["scope"], ["view_only"])
+        self.assertEqual(c1["scope"], ["screen_view"])
+        self.assertEqual(c1["capabilities"], ["view_only"])
         self.call("connect", {"id": owner_dev_id, "websocket": True}, helper_tok)
         listed = self.call("authorizations/list", {}, owner_tok)["authorizations"]
         rule_now = next(r for r in listed if r["id"] == auth_id)
@@ -516,8 +517,8 @@ class Integration(unittest.TestCase):
         self.call("disconnect", {}, helper_tok)
         # New session after disconnect consumes 2nd & final session
         c2 = self.call("connect", {"id": owner_dev_id, "websocket": True}, helper_tok)
-        self.assertIn("app_admin", c2["scope"])
-        self.assertIn("view_only", c2["scope"])
+        self.assertEqual(c2["scope"], ["screen_control", "app_management"])
+        self.assertIn("view_only", c2["capabilities"])
         self.call("disconnect", {}, helper_tok)
         # 3rd session MUST be rejected (authorization exhausted)
         self.call("connect", {"id": owner_dev_id, "websocket": True}, helper_tok, status=404)
@@ -547,7 +548,8 @@ class Integration(unittest.TestCase):
             "ephemeralPubKey": relay.base64.b64encode(b"x" * 32).decode(),
         }, owner_tok)
         self.assertTrue(enh["ephemeralAlias"].startswith("eph-"))
-        self.assertTrue(enh["e2eeSupported"])
+        self.assertTrue(enh["ephemeralKeyReceived"])
+        self.assertFalse(enh["sessionE2ee"])  # honest: no session-level E2EE negotiated
         self.assertEqual(enh["geo"], {})
 
         # 3. Screenshot exchange with after_view auto-delete
@@ -562,11 +564,6 @@ class Integration(unittest.TestCase):
         sch = self.call("schedule/create", {"deviceId": owner_dev_id, "contact": "Mamá", "scheduledAt": int(time.time()) + 3600}, owner_tok)["schedule"]
         self.assertFalse(sch["autoStart"])
         self.assertEqual(self.call("schedule/confirm", {"id": sch["id"]}, owner_tok)["schedule"]["status"], "confirmed")
-        ft = self.call("files/offer", {"targetDeviceId": owner_dev_id, "fileName": "../../notas.pdf", "fileSize": 1024, "sha256": "a" * 64}, owner_tok)["transfer"]
-        self.assertEqual(ft["fileName"], "notas.pdf")
-        self.assertTrue(ft["noOverwrite"])
-        self.assertEqual(self.call("files/respond", {"id": ft["id"], "accepted": True}, owner_tok)["transfer"]["status"], "accepted")
-
         # 5. Emergency Stop terminates sessions, revokes authorizations, invalidates codes
         self.server.relay.limits.clear()
         self.call("pair/new", {"permanent": False}, owner_dev_tok)
@@ -673,6 +670,166 @@ class Integration(unittest.TestCase):
             "priority": "urgent", "message": "Bloqueada",
         }, mom_dev_tok, status=403)
 
+
+    def _family(self):
+        salt = "88" * 16
+        pw = "clave-admin-familia-1234"
+        self.server.relay.accounts[relay.OPERATOR] = {
+            "role": relay.OPERATOR, "name": "Hijo", "enabled": True, "salt": salt,
+            "digest": relay.password_hash(pw, salt),
+        }
+        son = self.call("login", credentials(100, 101, username=relay.OPERATOR, password=pw, name="HONOR del hijo"))
+        son_tok = son["permissions"][relay.OPERATOR]["token"]
+        self.call("accounts/create", {"username": "mama01", "password": "mama-password-1234", "role": "both", "name": "Mama"}, son_tok)
+        mom = self.call("login", credentials(102, 103, username="mama01", password="mama-password-1234", name="OPPO de mama"))
+        return (son_tok, son["permissions"][relay.DEVICE]["presenceToken"],
+                mom["permissions"][relay.DEVICE]["presenceToken"], mom["permissions"][relay.DEVICE]["deviceId"],
+                mom["permissions"][relay.OPERATOR]["token"])
+
+    def test_acceptance_mama_cannot_open_facebook_end_to_end(self):
+        son_tok, _son_dev, mom_dev_tok, mom_dev_id, mom_op_tok = self._family()
+        events_path = self.server.relay.directory / "events.json"
+
+        # 1. Mama (locked UI => only her device token) asks for help. Nothing is granted by urgency.
+        created = self.call("help/requests/create", {
+            "clientRequestId": "cid-fb-acceptance", "targetAccount": relay.OPERATOR, "priority": "urgent",
+            "problemCode": "cannot_open_app", "message": "Hijo, no puedo abrir Facebook",
+            "deviceId": mom_dev_id, "deviceName": "OPPO de mama",
+        }, mom_dev_tok)
+        req = created["request"]
+        self.assertEqual((req["status"], req["authorized"], created["self"]), ("sent", False, "mama01"))
+
+        # 2. Son's phone is signalled and syncs; mama still sees "sent" until the son's app acknowledges.
+        pushed = json.loads(events_path.read_text(encoding="utf-8"))
+        self.assertTrue(any(e["type"] == "one_tap_help_request" and e["account"] == relay.OPERATOR for e in pushed))
+        inbox = self.call("help/requests/list", {"direction": "received"}, son_tok)
+        self.assertEqual((inbox["self"], [r["id"] for r in inbox["requests"]]), (relay.OPERATOR, [req["id"]]))
+        self.assertEqual(self.call("help/requests/list", {}, mom_dev_tok)["requests"][0]["status"], "sent")
+        self.call("help/requests/ack", {"id": req["id"], "state": "received"}, son_tok)
+        self.call("help/requests/ack", {"id": req["id"], "state": "read"}, son_tok)
+        self.assertEqual(self.call("help/requests/list", {}, mom_dev_tok)["requests"][0]["status"], "read")
+        # Only the recipient may acknowledge; the requester cannot fake "received".
+        self.call("help/requests/ack", {"id": req["id"], "state": "read"}, mom_dev_tok, status=403)
+
+        # 3. Son replies quickly. Reply reaches mama; STILL no remote access: connect is refused.
+        self.call("help/requests/reply", {"id": req["id"], "kind": "quick_reply", "text": "Ya te atiendo, mama.", "status": "accepted"}, son_tok)
+        mom_view = self.call("help/requests/list", {}, mom_dev_tok)["requests"][0]
+        self.assertEqual((mom_view["status"], mom_view["replies"][0]["text"]), ("accepted", "Ya te atiendo, mama."))
+        self.call("connect", {"id": mom_dev_id, "websocket": True}, son_tok, status=404)
+
+        # 4. A stranger (third account) cannot read, answer or authorize this request.
+        self.call("accounts/create", {"username": "intruso1", "password": "intruso-password-1234", "role": "both", "name": "X"}, son_tok)
+        intruder = self.call("login", credentials(104, 105, username="intruso1", password="intruso-password-1234", name="X"))
+        intr_tok = intruder["permissions"][relay.OPERATOR]["token"]
+        self.assertEqual(self.call("help/requests/list", {}, intr_tok)["requests"], [])
+        self.call("help/requests/reply", {"id": req["id"], "text": "hola"}, intr_tok, status=404)
+        # The son cannot self-authorize either: only the requester owns the assisted device.
+        self.call("help/requests/authorize", {"id": req["id"]}, son_tok, status=403)
+
+        # 5. Mama explicitly approves (device token only) -> bounded, request-linked authorization.
+        approved = self.call("help/requests/authorize", {"id": req["id"], "minutes": 60, "capabilities": ["view_control"]}, mom_dev_tok)
+        self.assertTrue(approved["request"]["authorized"])
+        self.assertEqual(approved["authorization"]["requestId"], req["id"])
+
+        # 6. Son connects: wire scope understood by the device bridge, WSS tunnel really authorized.
+        session = self.call("connect", {"id": mom_dev_id, "websocket": True}, son_tok)
+        self.assertEqual(session["scope"], ["screen_control"])
+        self.assertFalse(session["sessionE2ee"])
+        op_headers = {"Authorization": f"Bearer {son_tok}", "X-Jremote-Role": "operator"}
+        self.assertIsNotNone(wss.authenticated(op_headers))
+        in_progress = self.call("help/requests/list", {}, mom_dev_tok)["requests"][0]
+        self.assertEqual((in_progress["status"], in_progress["sessionId"]), ("in_progress", session["sessionId"]))
+        self.assertTrue(self.call("devices/session", {}, mom_dev_tok)["active"])
+
+        # 7. Son marks it solved -> access is revoked immediately on both server and tunnel.
+        done = self.call("help/requests/reply", {"id": req["id"], "text": "Problema solucionado.", "status": "resolved"}, son_tok)["request"]
+        self.assertEqual((done["status"], done["authorized"]), ("resolved", False))
+        self.assertIsNone(wss.authenticated(op_headers))
+        self.assertFalse(self.call("devices/session", {}, mom_dev_tok)["active"])
+        self.call("connect", {"id": mom_dev_id, "websocket": True}, son_tok, status=404)
+
+    def test_help_authorization_view_only_cancel_revokes_and_blacklist_cuts_tunnel(self):
+        son_tok, _sd, mom_dev_tok, mom_dev_id, _mom_op = self._family()
+        req = self.call("help/requests/create", {"clientRequestId": "cid-vo", "targetAccount": relay.OPERATOR,
+                        "priority": "no_rush", "deviceId": mom_dev_id}, mom_dev_tok)["request"]
+        self.call("help/requests/authorize", {"id": req["id"], "capabilities": ["view_only"]}, mom_dev_tok)
+        op_headers = {"Authorization": f"Bearer {son_tok}", "X-Jremote-Role": "operator"}
+        self.assertEqual(self.call("connect", {"id": mom_dev_id, "websocket": True}, son_tok)["scope"], ["screen_view"])
+        self.assertIsNotNone(wss.authenticated(op_headers))
+        # Requester revokes access without closing the request.
+        self.call("help/requests/revoke-access", {"id": req["id"]}, mom_dev_tok)
+        self.assertIsNone(wss.authenticated(op_headers))
+        self.call("connect", {"id": mom_dev_id, "websocket": True}, son_tok, status=404)
+        # Re-authorize, connect, then a blacklist entry (even without revoking rules) cuts the tunnel.
+        self.server.relay.limits.clear()
+        self.call("help/requests/authorize", {"id": req["id"]}, mom_dev_tok)
+        self.call("connect", {"id": mom_dev_id, "websocket": True}, son_tok)
+        self.assertIsNotNone(wss.authenticated(op_headers))
+        state = self.server.relay.state
+        state["blacklists"].setdefault("mama01", []).append({"id": "b", "targetType": "user", "targetId": relay.OPERATOR, "expiresAt": None})
+        self.server.relay.commit()
+        self.assertIsNone(wss.authenticated(op_headers))
+        # Cancel closes the request and any live access.
+        state["blacklists"]["mama01"].clear()
+        self.server.relay.commit()
+        self.call("help/requests/update", {"id": req["id"], "cancel": True}, mom_dev_tok)
+        self.assertIsNone(wss.authenticated(op_headers))
+
+    def test_offline_outbox_retry_is_idempotent_and_since_sync_returns_only_changes(self):
+        son_tok, _sd, mom_dev_tok, mom_dev_id, _mom_op = self._family()
+        body = {"clientRequestId": "cid-offline-1", "targetAccount": relay.OPERATOR, "priority": "when_possible", "deviceId": mom_dev_id}
+        first = self.call("help/requests/create", body, mom_dev_tok)
+        replay = self.call("help/requests/create", body, mom_dev_tok)  # client retried after losing the response
+        self.assertEqual((replay["deduplicated"], replay["request"]["id"]), (True, first["request"]["id"]))
+        self.assertEqual(len(self.call("help/requests/list", {"direction": "received"}, son_tok)["requests"]), 1)
+        cutoff = self.call("help/requests/list", {}, son_tok)["serverTime"] + 1
+        self.assertEqual(self.call("help/requests/list", {"since": cutoff}, son_tok)["requests"], [])
+        time.sleep(1.1)
+        self.call("help/requests/ack", {"id": first["request"]["id"], "state": "received"}, son_tok)
+        self.assertEqual(len(self.call("help/requests/list", {"since": cutoff - 1}, son_tok)["requests"]), 1)
+
+    def test_e2ee_file_transfer_relay_only_sees_ciphertext_resume_integrity_and_blacklist(self):
+        son_tok, _sd, mom_dev_tok, _mom_dev_id, mom_op_tok = self._family()
+        chunk, plain = 4096, 10000  # 3 chunks; the relay only ever stores opaque ciphertext
+        offer = self.call("files/offer", {"targetAccount": "mama01", "fileName": "../../informe.pdf", "fileSize": plain,
+                          "sha256": "a" * 64, "senderPub": "A" * 44, "chunkSize": chunk}, son_tok)["transfer"]
+        total = offer["cipherTotal"]
+        self.assertEqual((offer["fileName"], offer["status"], offer["noOverwrite"]), ("informe.pdf", "pending_acceptance", True))
+        self.assertEqual(total, 2 * (chunk + 16) + (plain - 2 * chunk + 16))
+        data = bytes((i * 7) % 256 for i in range(total))
+        b64 = relay.base64.b64encode
+        # No bytes are accepted before the recipient accepts.
+        self.call("files/upload", {"id": offer["id"], "offset": 0, "data": b64(data[:100]).decode()}, son_tok, status=409)
+        # Recipient (mama, device token only) sees it and accepts with her ephemeral key.
+        listing = self.call("files/list", {}, mom_dev_tok)
+        self.assertEqual(listing["transfers"][0]["id"], offer["id"])
+        self.call("files/respond", {"id": offer["id"], "accepted": True, "recipientPub": "B" * 44}, son_tok, status=403)
+        self.call("files/respond", {"id": offer["id"], "accepted": True, "recipientPub": "B" * 44}, mom_dev_tok)
+        # Chunked upload with an interruption: wrong offset is refused and reports where to resume.
+        first = chunk + 16
+        self.call("files/upload", {"id": offer["id"], "offset": 0, "data": b64(data[:first]).decode()}, son_tok)
+        lost = self.call("files/upload", {"id": offer["id"], "offset": 999, "data": b64(data[first:first + 10]).decode()}, son_tok, status=409)
+        self.assertEqual(lost["received"], first)
+        self.call("files/upload", {"id": offer["id"], "offset": first, "data": b64(data[first:]).decode()}, son_tok)
+        self.assertEqual(self.call("files/list", {}, son_tok)["transfers"][0]["status"], "uploaded")
+        # Recipient downloads exactly what the sender uploaded; the sender cannot download.
+        got = self.call("files/download", {"id": offer["id"], "offset": 0, "length": first}, mom_dev_tok)["data"]
+        self.assertEqual(relay.base64.b64decode(got), data[:first])
+        self.call("files/download", {"id": offer["id"], "offset": 0, "length": 16}, son_tok, status=403)
+        self.assertEqual((self.server.relay.directory / "files" / (offer["id"] + ".bin")).read_bytes(), data)
+        done = self.call("files/complete", {"id": offer["id"], "verified": True}, mom_dev_tok)["transfer"]
+        self.assertEqual(done["status"], "completed")
+        self.assertFalse((self.server.relay.directory / "files" / (offer["id"] + ".bin")).exists())
+        # A failed integrity check is recorded as such and still deletes the blob.
+        self.server.relay.limits.clear()
+        bad = self.call("files/offer", {"targetAccount": "mama01", "fileName": "x.bin", "fileSize": 100, "sha256": "b" * 64, "senderPub": "A" * 44, "chunkSize": 4096}, son_tok)["transfer"]
+        self.call("files/respond", {"id": bad["id"], "accepted": True, "recipientPub": "B" * 44}, mom_dev_tok)
+        self.call("files/upload", {"id": bad["id"], "offset": 0, "data": b64(bytes(116)).decode()}, son_tok)
+        self.assertEqual(self.call("files/complete", {"id": bad["id"], "verified": False}, mom_dev_tok)["transfer"]["status"], "integrity_failed")
+        # Rejection and blacklist: mama blocks the son => he cannot even offer files.
+        self.server.relay.limits.clear()
+        self.call("blacklist/block", {"targetType": "user", "targetId": relay.OPERATOR}, mom_op_tok)
+        self.call("files/offer", {"targetAccount": "mama01", "fileName": "y.bin", "fileSize": 100, "sha256": "c" * 64, "senderPub": "A" * 44}, son_tok, status=403)
 
 class MailTransport(unittest.TestCase):
     def test_configured_smtp_reuses_sender_and_upgrades_to_tls(self):

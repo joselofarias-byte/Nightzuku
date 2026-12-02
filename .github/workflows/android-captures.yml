@@ -2,7 +2,7 @@ name: Capturas de JolufaSoft Remote en Android
 on:
   workflow_dispatch:
   push:
-    branches: [feature/remote-assistance-prototype]
+    branches: ['feature/remote-assistance-*']
     paths:
       - 'remote-assistance/android-client.patch'
       - 'remote-assistance/capture-android.sh'

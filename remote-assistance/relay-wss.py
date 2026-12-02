@@ -59,9 +59,29 @@ def authenticated(headers):
             grant = state.get("pairLinks", {}).get(device_id, {}).get(identity)
             linked = (grant and grant["account"] == rec["account"]
                       and (grant["expires"] == 0 or grant["expires"] > int(time.time())))
-            if not (same_account or legacy_admin or linked):
-                return None
+            now = int(time.time())
             active_session = device.get("activeSession")
+            # Cross-account access granted by an owner authorization rule (help requests, advanced rules).
+            by_rule = False
+            if isinstance(active_session, dict) and active_session.get("authorizationId") \
+                    and active_session.get("operatorId") == identity:
+                rule = next((r for r in state.get("authorizations", {}).get(device["account"], [])
+                             if r.get("id") == active_session["authorizationId"]), None)
+                by_rule = bool(rule and rule.get("status") == "active"
+                               and rule.get("targetUser") == rec["account"]
+                               and (not rule.get("expiresAt") or int(rule["expiresAt"]) > now))
+            if not same_account:
+                for item in state.get("blacklists", {}).get(device["account"], []):
+                    exp = item.get("expiresAt")
+                    if exp and int(exp) <= now:
+                        continue
+                    kind, target = item.get("targetType"), item.get("targetId")
+                    if (kind == "user" and target == rec["account"]) \
+                            or (kind == "device" and target in (rec.get("deviceId"), identity)) \
+                            or (kind == "request" and target in (rec["account"], rec.get("deviceId"), identity)):
+                        return None
+            if not (same_account or legacy_admin or linked or by_rule):
+                return None
             if isinstance(active_session, dict):
                 if (
                     active_session.get("revoked")

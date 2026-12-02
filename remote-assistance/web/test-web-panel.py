@@ -63,6 +63,23 @@ class WebPanelTests(unittest.TestCase):
         self.assertIn('data-i18n="connect"', html)
         self.assertIn("applyPanelLanguage", js)
         self.assertIn("Remote control access", js)
+        self.assertIn("refreshHelpRequests", js)
+        self.assertIn("/api/help-reply", js)
+
+    def test_help_requests_ack_and_quick_reply_call_relay(self):
+        targets = panel.PanelTargets("adb", relay=("remoto.jolufasoft.com", "tok", None))
+        with patch.object(panel, "relay_request") as req:
+            req.side_effect = [
+                {"requests": [{"id": "hr-1", "fromName": "Mamá", "priority": "urgent", "status": "sent"}]},
+                {"request": {"id": "hr-1", "status": "received"}},
+                {"request": {"id": "hr-1", "status": "accepted"}},
+            ]
+            listed = targets.help_requests()
+            self.assertEqual(listed["requests"][0]["status"], "received")
+            replied = targets.reply_help_request("hr-1", "Ya te atiendo, mamá.", "accepted")
+            self.assertEqual(replied["request"]["status"], "accepted")
+            self.assertEqual(req.call_args_list[1].args[1], "help/requests/ack")
+            self.assertEqual(req.call_args_list[2].args[1], "help/requests/reply")
 
 
 if __name__ == "__main__":

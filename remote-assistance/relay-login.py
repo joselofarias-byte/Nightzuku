@@ -33,7 +33,7 @@ HEARTBEAT_STATUSES = (
 HEARTBEAT_UNSTABLE_SECONDS = 60
 HEARTBEAT_OFFLINE_SECONDS = 90
 GUEST = "paired-guest"
-RELAY_VERSION = "0.9.20-beta"
+RELAY_VERSION = "0.9.21-beta"
 PERMANENT_CERT_SHA256 = "2543ca33493683c767852a2bd82f5dd9a53a4950ec5eed2b4727da080faaefa4"
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 COUNTRY_CODE = re.compile(r"[A-Z]{2}")
@@ -1092,7 +1092,7 @@ class Relay:
                 self.prune_history()
             self.commit()
             return 200, {"retentionDays": int(self.state.get("retentionDays", 90)), "purged": purge}
-        if path.startswith("/authorizations/") or path.startswith("/trust/") or path.startswith("/blacklist/") or path.startswith("/screenshots/") or path.startswith("/schedule/") or path.startswith("/files/") or path.startswith("/help/requests/") or path in ("/emergency/stop", "/security/audit"):
+        if path.startswith("/authorizations/") or path.startswith("/trust/") or path.startswith("/blacklist/") or path.startswith("/screenshots/") or path.startswith("/schedule/") or path.startswith("/help/requests/") or path in ("/emergency/stop", "/security/audit"):
             return self.handle_v0920_features(path, operator["account"], identity, data)
         if path.startswith("/accounts"):
             return self.manage_accounts(path, operator["account"], data)
@@ -1232,11 +1232,13 @@ class Relay:
         if not isinstance(ephemeral_pub, str) or len(ephemeral_pub) > 128:
             ephemeral_pub = ""
         if auth_rule is not None:
-            scope = self.active_capabilities_for_rule(auth_rule, now)
+            semantic_caps = self.active_capabilities_for_rule(auth_rule, now)
+            scope = self.wire_scope(semantic_caps)
             rule_exp = int(auth_rule.get("expiresAt") or 0)
             expires_at = min(rule_exp, now + 3600) if rule_exp > now else (now + 3600)
         else:
             scope = ["screen_control"] if is_temp_grant else ["screen_control", "app_management"]
+            semantic_caps = list(scope)
             expires_at = min(grant["expires"], now + 900) if is_temp_grant else now + 3600
         session_id = secrets.token_hex(16)
         ephemeral_alias = f"eph-{secrets.token_hex(6)}" if privacy_mode == "enhanced" else ""
@@ -1256,6 +1258,9 @@ class Relay:
         operator["port"] = device["port"]
         operator["wssOnly"] = bool(grant and not same_account) or (auth_rule is not None and not same_account)
         operator["connection"] = session_id
+        linked_request = auth_rule.get("requestId", "") if auth_rule else ""
+        if linked_request:
+            self.mark_request_in_progress(linked_request, session_id, now)
         if privacy_mode == "incognito":
             self.record_security_audit(device["account"], "incognito_session_started", deviceId=target, sessionId=session_id)
         else:
@@ -1266,9 +1271,13 @@ class Relay:
             "sessionId": session_id,
             "expiresAt": expires_at,
             "scope": scope,
+            "capabilities": semantic_caps,
             "privacyMode": privacy_mode,
             "ephemeralAlias": ephemeral_alias,
-            "e2eeSupported": bool(ephemeral_pub),
+            # Honest flag: the relay only RECEIVED a client key. No session-level E2EE is negotiated
+            # for the scrcpy/ADB tunnel in this version (it is protected by TLS/WSS only).
+            "ephemeralKeyReceived": bool(ephemeral_pub),
+            "sessionE2ee": False,
             "serverTime": now,
             "geo": {} if privacy_mode == "enhanced" else (geo or {}),
         }
@@ -1773,62 +1782,205 @@ class Relay:
             self.commit()
             return 200, {"schedule": entry, "serverTime": now}
 
-        # --- §12 Secure File Transfer Coordination ---
-        if path.startswith("/files/"):
-            transfers = self.state.setdefault("fileTransfers", {}).setdefault(account, [])
-            if path == "/files/list":
-                return 200, {"transfers": transfers[-100:], "serverTime": now}
-            if path == "/files/offer":
-                fname = str(data.get("fileName", "")).strip()[:180]
-                fsize = data.get("fileSize")
-                sha = str(data.get("sha256", "")).lower()
-                if not fname or type(fsize) is not int or fsize < 0 or (sha and not SHA256_HEX.fullmatch(sha)):
-                    return 400, {}
-                entry = {
-                    "id": f"ft-{secrets.token_hex(6)}",
-                    "targetDeviceId": str(data.get("targetDeviceId", ""))[:64],
-                    "fileName": os.path.basename(fname),
-                    "fileSize": fsize,
-                    "sha256": sha,
-                    "resumedOffset": max(0, int(data.get("resumedOffset", 0))) if isinstance(data.get("resumedOffset", 0), int) else 0,
-                    "noOverwrite": True,
-                    "status": "pending_acceptance",
-                    "createdAt": now,
-                }
-                transfers.append(entry)
-                self.emit_push_event(account, "file_offered", transferId=entry["id"], fileName=entry["fileName"], fileSize=fsize)
-                self.commit()
-                return 200, {"transfer": entry, "serverTime": now}
-            tid = str(data.get("id", ""))
-            entry = next((t for t in transfers if t.get("id") == tid), None)
-            if entry is None:
-                return 404, {}
-            if path == "/files/respond":
-                accepted = bool(data.get("accepted", False))
-                entry["status"] = "accepted" if accepted else "rejected"
-                if isinstance(data.get("resumedOffset"), int) and data["resumedOffset"] >= 0:
-                    entry["resumedOffset"] = data["resumedOffset"]
-            elif path == "/files/cancel":
-                entry["status"] = "cancelled"
-            self.commit()
-            return 200, {"transfer": entry, "serverTime": now}
-
         # --- §P1 One-Tap Assistance (Asistencia a un toque) ---
         if path.startswith("/help/requests/"):
             return self.handle_one_tap_help(path, account, operator_id, data)
 
         return 404, {}
 
-    def device_one_tap_help(self, path, token, data):
+    @staticmethod
+    def wire_scope(caps):
+        """Translate semantic authorization capabilities into the wire scope the assisted device enforces."""
+        chosen = set(caps or [])
+        scope = []
+        if chosen & {"view_control", "screen_control", "app_admin", "app_management", "temp_assist"}:
+            scope.append("screen_control")
+        if chosen & {"app_admin", "app_management"}:
+            scope.append("app_management")
+        return scope or ["screen_view"]
+
+    def mark_request_in_progress(self, request_id, session_id, now):
+        for r in self.state.setdefault("helpRequests", []):
+            if r.get("id") == request_id and r.get("status") not in ("cancelled", "expired", "resolved"):
+                r["status"] = "in_progress"
+                r["sessionId"] = session_id
+                r["updatedAt"] = now
+                for acct in {r.get("fromAccount"), r.get("targetAccount")}:
+                    self.emit_push_event(acct, "help_request_updated", requestId=request_id, status="in_progress")
+
+    def end_request_access(self, entry, reason):
+        """Revoke the authorization (and any live session) that a help request created."""
+        auth_id = entry.get("authorizationId", "")
+        owner = entry.get("fromAccount", "")
+        rules = self.state.setdefault("authorizations", {}).get(owner, [])
+        for rule in rules:
+            if rule.get("id") == auth_id and rule.get("status") == "active":
+                rule["status"] = "revoked"
+                rule["revokeReason"] = reason
+                rule.pop("tempElevation", None)
+        for dev_id, dev in self.state["devices"].items():
+            sess = dev.get("activeSession")
+            if dev.get("account") == owner and isinstance(sess, dict) and auth_id and sess.get("authorizationId") == auth_id:
+                self.revoke_device_sessions(dev_id)
+        entry["authorized"] = False
+
+    def dual_auth(self, path, token, data):
+        """Operator OR device bearer token -> account-scoped help/files handlers (works with a locked UI)."""
         matched = self.operator_identity(token)
         if matched is not None:
-            op_id, op = matched
-            return self.handle_one_tap_help(path, op["account"], op_id, data)
-        dev_id = self.device_identity(token)
-        if dev_id is None:
-            return 403, {}
-        owner = self.state["devices"][dev_id]["account"]
-        return self.handle_one_tap_help(path, owner, dev_id, data)
+            actor, op = matched
+            account = op["account"]
+        else:
+            actor = self.device_identity(token)
+            if actor is None:
+                return 403, {}
+            account = self.state["devices"][actor]["account"]
+        if path.startswith("/files/"):
+            return self.handle_files(path, account, actor, data)
+        return self.handle_one_tap_help(path, account, actor, data)
+
+    FILE_MAX_BYTES = 25 * 1024 * 1024
+    FILE_CHUNK_MAX = 262144 + 16
+
+    def files_dir(self):
+        folder = self.directory / "files"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        return folder
+
+    def drop_blob(self, entry):
+        try:
+            (self.files_dir() / (entry["id"] + ".bin")).unlink()
+        except OSError:
+            pass
+
+    def handle_files(self, path, account, actor_id, data):
+        """Store-and-forward transfer of CLIENT-ENCRYPTED chunks. The relay never holds the key."""
+        now = int(time.time())
+        transfers = self.state.setdefault("fileTransferList", [])
+        for t in transfers:
+            if t.get("status") not in ("completed", "rejected", "cancelled", "expired", "integrity_failed") and now >= int(t.get("expiresAt", 0)):
+                t["status"] = "expired"
+                self.drop_blob(t)
+        if len(transfers) > 300:
+            for t in transfers[:-300]:
+                self.drop_blob(t)
+            del transfers[:-300]
+        if path == "/files/list":
+            rows = [t for t in transfers if account in (t.get("fromAccount"), t.get("targetAccount"))]
+            return 200, {"transfers": rows[-100:], "self": account, "serverTime": now}
+        if path == "/files/offer":
+            target = str(data.get("targetAccount", "")).strip()
+            if target not in self.accounts or not self.accounts[target].get("enabled"):
+                return 404, {"error": "target_unavailable"}
+            if self.is_blacklisted(target, target_user=account, operator_id=actor_id):
+                self.record_security_audit(target, "blocked_file_offer", fromAccount=account)
+                self.commit()
+                return 403, {"error": "blacklisted"}
+            name = os.path.basename(str(data.get("fileName", "")).replace("\\", "/")).strip()[:180]
+            size = data.get("fileSize")
+            sha = str(data.get("sha256", "")).lower()
+            sender_pub = data.get("senderPub", "")
+            chunk = data.get("chunkSize", 131072)
+            if (not name or type(size) is not int or not 1 <= size <= self.FILE_MAX_BYTES
+                    or not SHA256_HEX.fullmatch(sha) or not isinstance(sender_pub, str)
+                    or not 40 <= len(sender_pub) <= 128 or type(chunk) is not int or not 1024 <= chunk <= 262144):
+                return 400, {}
+            if sum(1 for t in transfers if t.get("fromAccount") == account and t.get("status") in ("pending_acceptance", "accepted", "uploading")) >= 10:
+                return 429, {"error": "too_many_pending"}
+            if not self.rate(("file-offer", actor_id), 2):
+                return 429, {"error": "rate_limited"}
+            full, rest = divmod(size, chunk)
+            cipher_total = full * (chunk + 16) + ((rest + 16) if rest else 0)
+            ttl = data.get("ttlSeconds", 86400)
+            ttl = max(600, min(7 * 86400, ttl)) if type(ttl) is int else 86400
+            entry = {
+                "id": f"ft-{secrets.token_hex(8)}", "fromAccount": account, "targetAccount": target,
+                "fileName": name, "fileSize": size, "sha256": sha, "chunkSize": chunk,
+                "cipherTotal": cipher_total, "senderPub": sender_pub, "recipientPub": "",
+                "uploaded": 0, "noOverwrite": True, "status": "pending_acceptance",
+                "createdAt": now, "updatedAt": now, "expiresAt": now + ttl,
+            }
+            transfers.append(entry)
+            self.emit_push_event(target, "file_offered", transferId=entry["id"], fileName=name, fileSize=size)
+            self.commit()
+            return 200, {"transfer": entry, "self": account, "serverTime": now}
+        entry = next((t for t in transfers if t.get("id") == str(data.get("id", "")) and account in (t.get("fromAccount"), t.get("targetAccount"))), None)
+        if entry is None:
+            return 404, {}
+        is_sender = entry["fromAccount"] == account
+        other = entry["targetAccount"] if is_sender else entry["fromAccount"]
+        if path == "/files/respond":
+            if is_sender or entry["status"] != "pending_acceptance":
+                return 403 if is_sender else 409, {}
+            if data.get("accepted") is True:
+                pub = data.get("recipientPub", "")
+                if not isinstance(pub, str) or not 40 <= len(pub) <= 128:
+                    return 400, {}
+                entry["recipientPub"] = pub
+                entry["status"] = "accepted"
+            else:
+                entry["status"] = "rejected"
+            entry["updatedAt"] = now
+            self.emit_push_event(other, "file_updated", transferId=entry["id"], status=entry["status"])
+            self.commit()
+            return 200, {"transfer": entry, "self": account, "serverTime": now}
+        if path == "/files/upload":
+            if not is_sender:
+                return 403, {}
+            if entry["status"] not in ("accepted", "uploading"):
+                return 409, {"error": "not_accepted"}
+            offset = data.get("offset")
+            try:
+                blob = base64.b64decode(str(data.get("data", "")), validate=True)
+            except (ValueError, TypeError):
+                return 400, {}
+            if type(offset) is not int or not 1 <= len(blob) <= self.FILE_CHUNK_MAX:
+                return 400, {}
+            if offset != entry["uploaded"]:
+                return 409, {"error": "offset_mismatch", "received": entry["uploaded"]}
+            if entry["uploaded"] + len(blob) > entry["cipherTotal"]:
+                return 400, {}
+            with open(self.files_dir() / (entry["id"] + ".bin"), "ab") as handle:
+                handle.write(blob)
+            entry["uploaded"] += len(blob)
+            before = entry["status"]
+            entry["status"] = "uploaded" if entry["uploaded"] == entry["cipherTotal"] else "uploading"
+            entry["updatedAt"] = now
+            if entry["status"] != before:
+                self.emit_push_event(other, "file_updated", transferId=entry["id"], status=entry["status"])
+            self.commit()
+            return 200, {"received": entry["uploaded"], "status": entry["status"], "serverTime": now}
+        if path == "/files/download":
+            if is_sender:
+                return 403, {}
+            offset, length = data.get("offset"), data.get("length")
+            if (entry["status"] not in ("accepted", "uploading", "uploaded") or type(offset) is not int
+                    or type(length) is not int or not 1 <= length <= self.FILE_CHUNK_MAX or offset < 0
+                    or offset + length > entry["uploaded"]):
+                return 409, {"error": "range_unavailable", "available": entry["uploaded"]}
+            with open(self.files_dir() / (entry["id"] + ".bin"), "rb") as handle:
+                handle.seek(offset)
+                blob = handle.read(length)
+            return 200, {"data": base64.b64encode(blob).decode(), "serverTime": now}
+        if path == "/files/complete":
+            if is_sender or entry["status"] not in ("uploaded", "uploading", "accepted"):
+                return 403 if is_sender else 409, {}
+            entry["status"] = "completed" if data.get("verified") is True else "integrity_failed"
+            entry["updatedAt"] = now
+            self.drop_blob(entry)
+            self.emit_push_event(other, "file_updated", transferId=entry["id"], status=entry["status"])
+            self.commit()
+            return 200, {"transfer": entry, "serverTime": now}
+        if path == "/files/cancel":
+            if entry["status"] in ("completed", "rejected", "cancelled", "expired", "integrity_failed"):
+                return 409, {}
+            entry["status"] = "cancelled"
+            entry["updatedAt"] = now
+            self.drop_blob(entry)
+            self.emit_push_event(other, "file_updated", transferId=entry["id"], status="cancelled")
+            self.commit()
+            return 200, {"transfer": entry, "serverTime": now}
+        return 404, {}
 
     def handle_one_tap_help(self, path, account, actor_id, data):
         now = int(time.time())
@@ -1857,7 +2009,7 @@ class Relay:
                     None,
                 )
                 if existing is not None:
-                    return 200, {"request": existing, "deduplicated": True, "serverTime": now}
+                    return 200, {"request": existing, "deduplicated": True, "self": account, "serverTime": now}
             # Anti-abuse rate limit (max 1 creation per 3s per actor, bypassable only for deduplicated retries above)
             if not self.rate(("help-req", actor_id), 3):
                 return 429, {"error": "rate_limited"}
@@ -1900,6 +2052,8 @@ class Relay:
                 "techInfo": tech_info,
                 "status": "sent",  # Strictly SENT until recipient explicitly acknowledges receipt
                 "grantsRemoteAccess": False,  # Urgent request NEVER grants remote access automatically
+                "authorized": False,
+                "authorizationId": "",
                 "replies": [],
                 "scheduleId": "",
                 "createdAt": now,
@@ -1920,10 +2074,11 @@ class Relay:
             )
             self.record_security_audit(account, "one_tap_help_created", requestId=entry["id"], priority=priority, targetAccount=target_account)
             self.commit()
-            return 200, {"request": entry, "deduplicated": False, "serverTime": now}
+            return 200, {"request": entry, "deduplicated": False, "self": account, "serverTime": now}
 
         if path == "/help/requests/list":
             role_filter = str(data.get("direction", "all"))  # sent, received, all
+            since = data.get("since", 0) if type(data.get("since", 0)) is int else 0
             prio_filter = str(data.get("priority", ""))
             status_filter = str(data.get("status", ""))
             visible = [
@@ -1934,8 +2089,9 @@ class Relay:
                 )
                 and (not prio_filter or r.get("priority") == prio_filter)
                 and (not status_filter or r.get("status") == status_filter)
+                and int(r.get("updatedAt", 0)) >= since
             ]
-            return 200, {"requests": visible[-150:], "serverTime": now}
+            return 200, {"requests": visible[-150:], "self": account, "serverTime": now}
 
         req_id = str(data.get("id", ""))
         entry = next(
@@ -1944,6 +2100,54 @@ class Relay:
         )
         if entry is None:
             return 404, {}
+
+        if path == "/help/requests/authorize":
+            # Only the REQUESTER (owner of the assisted device) can grant access; never implied by priority.
+            if entry.get("fromAccount") != account:
+                return 403, {}
+            device = self.state["devices"].get(entry.get("deviceId"))
+            if not device or device.get("account") != account:
+                return 403, {"error": "device_not_owned"}
+            if entry.get("status") in ("cancelled", "expired", "resolved"):
+                return 409, {"error": "request_closed"}
+            responder = entry["targetAccount"]
+            if self.is_blacklisted(account, target_user=responder):
+                return 403, {"error": "blacklisted"}
+            minutes = data.get("minutes", 120)
+            minutes = max(10, min(1440, minutes)) if type(minutes) is int else 120
+            max_sessions = data.get("maxSessions", 3)
+            max_sessions = max(1, min(10, max_sessions)) if type(max_sessions) is int else 3
+            wanted = data.get("capabilities")
+            allowed_caps = ("view_only", "view_control", "app_admin")
+            caps = [c for c in wanted if c in allowed_caps] if isinstance(wanted, list) else []
+            caps = caps or ["view_control"]
+            self.end_request_access(entry, "superseded")
+            rule = {
+                "id": f"auth-{secrets.token_hex(8)}", "owner": account, "requestId": entry["id"],
+                "targetUser": responder, "targetDeviceId": entry["deviceId"], "grantedAt": now,
+                "expiresAt": now + minutes * 60, "maxSessions": max_sessions, "usedSessions": 0,
+                "remainingSessions": max_sessions, "allowedDays": [], "windowStartMinute": None,
+                "windowEndMinute": None, "tzOffsetMinutes": 0, "capabilities": caps,
+                "status": "active", "lastUsedAt": 0, "note": f"Solicitud {entry['id']}",
+            }
+            self.state.setdefault("authorizations", {}).setdefault(account, []).append(rule)
+            entry["authorized"] = True
+            entry["authorizationId"] = rule["id"]
+            entry["updatedAt"] = now
+            self.record_security_audit(account, "help_access_authorized", requestId=entry["id"], targetUser=responder, minutes=minutes)
+            self.emit_push_event(responder, "help_request_updated", requestId=req_id, status=entry["status"], authorized=True)
+            self.commit()
+            return 200, {"request": entry, "authorization": rule, "self": account, "serverTime": now}
+
+        if path == "/help/requests/revoke-access":
+            if entry.get("fromAccount") != account:
+                return 403, {}
+            self.end_request_access(entry, "owner_revoked")
+            entry["updatedAt"] = now
+            self.record_security_audit(account, "help_access_revoked", requestId=entry["id"])
+            self.emit_push_event(entry["targetAccount"], "help_request_updated", requestId=req_id, status=entry["status"], authorized=False)
+            self.commit()
+            return 200, {"request": entry, "self": account, "serverTime": now}
 
         if path == "/help/requests/ack":
             if entry.get("targetAccount") != account:
@@ -1976,6 +2180,8 @@ class Relay:
                 })
             if new_status in valid_statuses:
                 entry["status"] = new_status
+                if new_status == "resolved":
+                    self.end_request_access(entry, "request_resolved")
             # Optional direct conversion into an Assistance Schedule appointment (never auto-starts!)
             sched_at = data.get("scheduledAt")
             if isinstance(sched_at, int) and sched_at > 0:
@@ -2004,6 +2210,7 @@ class Relay:
                 return 403, {}
             if data.get("cancel") is True:
                 entry["status"] = "cancelled"
+                self.end_request_access(entry, "request_cancelled")
             if isinstance(data.get("priority"), str) and data["priority"] in ("urgent", "important", "when_possible", "no_rush", "schedule"):
                 entry["priority"] = data["priority"]
             if isinstance(data.get("appendMessage"), str) and data["appendMessage"].strip():
@@ -2187,7 +2394,7 @@ class Handler(BaseHTTPRequestHandler):
         status = 400
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = 262144 if path == "/screenshots/respond" else (
+            limit = 400000 if path == "/files/upload" else 262144 if path == "/screenshots/respond" else (
                 131072 if path in ("/settings/save", "/profiles/sync") else (
                     12000 if path in ("/alerts/publish", "/account-alerts/publish") else 8192
                 )
@@ -2222,8 +2429,11 @@ class Handler(BaseHTTPRequestHandler):
                             status, payload = self.server.relay.device_emergency_stop(self.headers.get("Authorization", ""))
                         elif path == "/help/request":
                             status, payload = self.server.relay.help_request(self.headers.get("Authorization", ""), data)
-                        elif path in ("/help/requests/create", "/help/requests/list", "/help/requests/ack", "/help/requests/reply", "/help/requests/update"):
-                            status, payload = self.server.relay.device_one_tap_help(path, self.headers.get("Authorization", ""), data)
+                        elif path in ("/help/requests/create", "/help/requests/list", "/help/requests/ack", "/help/requests/reply",
+                                      "/help/requests/update", "/help/requests/authorize", "/help/requests/revoke-access",
+                                      "/files/offer", "/files/respond", "/files/list", "/files/upload", "/files/download",
+                                      "/files/complete", "/files/cancel"):
+                            status, payload = self.server.relay.dual_auth(path, self.headers.get("Authorization", ""), data)
                         elif path in ("/account-alerts/key", "/account-alerts/publish", "/account-alerts/poll"):
                             status, payload = self.server.relay.account_alert(
                                 path, self.headers.get("Authorization", ""), data
@@ -2245,7 +2455,6 @@ class Handler(BaseHTTPRequestHandler):
                             "/screenshots/view", "/screenshots/delete",
                             "/schedule/create", "/schedule/list", "/schedule/update",
                             "/schedule/confirm", "/schedule/cancel",
-                            "/files/offer", "/files/respond", "/files/list", "/files/cancel",
                         ):
                             status, payload = self.server.relay.authenticated(
                                 path, self.headers.get("Authorization", ""), data, geo
