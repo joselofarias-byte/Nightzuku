@@ -13,13 +13,20 @@ cf_credential="$config/cloudflare-email.token"
 
 usage() {
     cat <<'USAGE'
-sudo bash update-relay-015.sh
-sudo bash update-relay-015.sh --correo
-sudo bash update-relay-015.sh --estado
-sudo bash update-relay-015.sh --revertir RUTA_DEL_RESPALDO
+sudo bash update-relay.sh
+sudo bash update-relay.sh --correo
+sudo bash update-relay.sh --estado
+sudo bash update-relay.sh --revertir RUTA_DEL_RESPALDO [--con-datos]
+
+Rutas oficiales del relay:
+  Configuración y código: /etc/jremote-login
+  Estado y manifiestos:   /var/lib/jremote-login
+  Respaldos:              /var/backups/jremote-login
 
 La instalación detecta una salida de correo existente en el VPS.
 --correo vuelve a detectar la salida, sin solicitar datos ni enviar mensajes.
+--revertir restaura código verificado (conservando state.json compatible con schemaVersion 2).
+--revertir RUTA --con-datos guarda copia de seguridad del estado actual y restaura también state.json.
 USAGE
 }
 
@@ -44,7 +51,10 @@ probe() {
     result=$(curl -sS --retry 4 --retry-connrefused --retry-delay 1 --max-time 4 -o /dev/null -w '%{http_code}' \
         -H 'Content-Type: application/json' --data '{}' 'http://127.0.0.1:17666/jremote/devices/session')
     [[ "$result" == 403 ]]
-    printf 'API local 0.9.18-beta lista; acceso anónimo a emparejamiento y sesiones rechazado.\n'
+    result=$(curl -sS --retry 4 --retry-connrefused --retry-delay 1 --max-time 4 -o /dev/null -w '%{http_code}' \
+        'http://127.0.0.1:17666/jremote/health')
+    [[ "$result" == 200 ]]
+    printf 'API local 0.9.19-beta lista; /health OK y acceso anónimo a emparejamiento y sesiones rechazado.\n'
     if systemctl cat jremote-wss.service >/dev/null 2>&1; then
         systemctl is-active --quiet jremote-wss.service
         result=$(curl -sS --retry 4 --retry-connrefused --retry-delay 1 --max-time 4 -o /dev/null -w '%{http_code}' 'http://127.0.0.1:17667/jremote/tunnel')
@@ -53,8 +63,70 @@ probe() {
     fi
 }
 
+probe_basic() {
+    local result
+    systemctl is-active --quiet jremote-login.service
+    result=$(curl -sS --retry 4 --retry-connrefused --retry-delay 1 --max-time 4 -o /dev/null -w '%{http_code}' \
+        -H 'Content-Type: application/json' --data '{}' 'http://127.0.0.1:17666/jremote/pair/new')
+    [[ "$result" == 403 ]]
+    if systemctl cat jremote-wss.service >/dev/null 2>&1; then
+        systemctl is-active --quiet jremote-wss.service
+    fi
+}
+
+verify_backup() {
+    local backup=$1
+    local with_data=${2:-0}
+    [[ -d "$backup" && -f "$backup/relay-login.py" ]] || {
+        printf 'Respaldo inválido o incompleto: %s\n' "$backup" >&2
+        return 1
+    }
+    if [[ -f "$backup/SHA256SUMS" ]]; then
+        (cd -- "$backup" && sha256sum -c --quiet SHA256SUMS) || {
+            printf 'Falló la verificación SHA-256 del respaldo: %s\n' "$backup" >&2
+            return 1
+        }
+    fi
+    /usr/bin/python3 - "$backup" "$with_data" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+backup = Path(sys.argv[1])
+with_data = sys.argv[2] == "1"
+for name in ("relay-login.py", "relay-wss.py"):
+    p = backup / name
+    if p.exists():
+        compile(p.read_bytes(), str(p), "exec")
+if with_data:
+    state_file = backup / "state.json"
+    if not state_file.is_file():
+        raise SystemExit("Falta state.json en el respaldo solicitado con --con-datos")
+    data = json.loads(state_file.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or "devices" not in data or "operators" not in data:
+        raise SystemExit("state.json del respaldo no tiene estructura válida")
+PY
+}
+
 restore_code() {
     local backup=$1
+    local with_data=${2:-0}
+    verify_backup "$backup" "$with_data"
+    if (( with_data == 1 )); then
+        local safety
+        install -d -m 0700 "$archive"
+        safety=$(mktemp -d "$archive/pre-revert-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
+        [[ -f "$state/state.json" ]] && install -m 0600 "$state/state.json" "$safety/state.json"
+        printf 'Copia de seguridad del estado previo a reversión: %s\n' "$safety"
+        systemctl stop jremote-login.service || true
+        if systemctl cat jremote-wss.service >/dev/null 2>&1; then
+            systemctl stop jremote-wss.service || true
+        fi
+        local tmp_state
+        tmp_state=$(mktemp "$state/.state.restore.XXXXXXXX")
+        install -m 0600 "$backup/state.json" "$tmp_state"
+        mv -f -- "$tmp_state" "$state/state.json"
+    fi
     install -m 0644 "$backup/relay-login.py" "$config/relay-login.py"
     if [[ -f "$backup/relay-wss.py" ]]; then
         install -m 0644 "$backup/relay-wss.py" "$config/relay-wss.py"
@@ -69,6 +141,7 @@ restore_code() {
     if systemctl cat jremote-wss.service >/dev/null 2>&1; then
         systemctl restart jremote-wss.service
     fi
+    probe_basic
 }
 
 report_mail_missing() {
@@ -114,10 +187,18 @@ case "${1:-}" in
         exit 0
         ;;
     --revertir)
-        [[ $# -eq 2 && -f "$2/relay-login.py" ]]
-        restore_code "$2"
-        printf 'Código del relay restaurado. El respaldo de datos de esa versión está en %s.\n' "$2"
-        exit 0
+        if [[ $# -eq 2 ]]; then
+            restore_code "$2" 0
+            printf 'Código del relay restaurado y verificado. El respaldo de datos de esa versión está en %s.\n' "$2"
+            exit 0
+        elif [[ $# -eq 3 && "$3" == --con-datos ]]; then
+            restore_code "$2" 1
+            printf 'Código y state.json del relay restaurados y verificados desde %s.\n' "$2"
+            exit 0
+        else
+            usage >&2
+            exit 2
+        fi
         ;;
     --correo)
         [[ $# -eq 1 ]]
@@ -155,19 +236,25 @@ for name in ("relay-login.py", "relay-wss.py"):
 PY
 /usr/bin/python3 "$src/test-relay-015.py"
 install -d -m 0700 "$archive"
-backup=$(mktemp -d "$archive/pre-0.9.18-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
+install -d -m 0750 "$state/updates"
+backup=$(mktemp -d "$archive/pre-0.9.19-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX")
 install -m 0600 "$config/relay-login.py" "$config/relay-wss.py" "$state/state.json" "$backup/"
 if [[ -f "$auto_dropin" ]]; then
     install -m 0600 "$auto_dropin" "$backup/mail-auto.conf"
 else
     touch "$backup/mail-auto-absent"
 fi
-printf 'Respaldo previo al cambio: %s\n' "$backup"
+(
+    cd -- "$backup"
+    sha256sum relay-login.py relay-wss.py state.json > SHA256SUMS
+    chmod 0600 SHA256SUMS
+)
+printf 'Respaldo previo al cambio (con SHA256SUMS): %s\n' "$backup"
 rollback_on_error() {
     local code=$?
     trap - ERR
     printf 'Falló la comprobación posterior. Restauro el código desde %s.\n' "$backup" >&2
-    restore_code "$backup" || printf 'Restauración automática incompleta. Revisá %s.\n' "$backup" >&2
+    restore_code "$backup" 0 || printf 'Restauración automática incompleta. Revisá %s.\n' "$backup" >&2
     exit "$code"
 }
 trap rollback_on_error ERR
@@ -183,4 +270,4 @@ systemctl daemon-reload
 systemctl restart jremote-login.service jremote-wss.service
 probe
 trap - ERR
-printf 'Relay 0.9.18-beta instalado.\n'
+printf 'Relay 0.9.19-beta instalado.\n'

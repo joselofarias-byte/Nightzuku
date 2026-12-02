@@ -32,6 +32,9 @@ HEARTBEAT_STATUSES = (
 HEARTBEAT_UNSTABLE_SECONDS = 60
 HEARTBEAT_OFFLINE_SECONDS = 90
 GUEST = "paired-guest"
+RELAY_VERSION = "0.9.19-beta"
+PERMANENT_CERT_SHA256 = "2543ca33493683c767852a2bd82f5dd9a53a4950ec5eed2b4727da080faaefa4"
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
 def optional_install_id(value):
@@ -324,7 +327,30 @@ class Relay:
         ):
             atomic(self.presence_path, json.dumps(self.presence))
             self.last_presence_save = now
-        return 200, {"status": status, "serverTime": int(time.time())}
+        now_epoch = int(time.time())
+        active_session = self.state["devices"][identity].get("activeSession")
+        valid_session_id = ""
+        revoked_flag = False
+        if isinstance(active_session, dict):
+            op = self.state["operators"].get(active_session.get("operatorId"))
+            is_valid = (
+                not active_session.get("revoked")
+                and int(active_session.get("expiresAt", 0)) > now_epoch
+                and bool(op)
+                and op.get("connection") == active_session.get("sessionId")
+                and bool(self.accounts.get(op["account"], {}).get("enabled"))
+            )
+            if is_valid:
+                valid_session_id = active_session.get("sessionId", "")
+            else:
+                revoked_flag = bool(active_session.get("revoked"))
+        return 200, {
+            "status": status,
+            "serverTime": now_epoch,
+            "sessionActive": bool(valid_session_id),
+            "sessionRevoked": revoked_flag,
+            "activeSessionId": valid_session_id,
+        }
 
     def login(self, data):
         username = data.get("username")
@@ -776,6 +802,20 @@ class Relay:
         if path == "/devices":
             return 200, {"devices": self.list_devices(operator["account"], identity),
                          "items": self.inventory(operator["account"], operator_id=identity)}
+        if path == "/disconnect":
+            port = operator.pop("port", None)
+            conn_id = operator.pop("connection", None)
+            if port is not None or conn_id is not None:
+                for dev in self.state["devices"].values():
+                    sess = dev.get("activeSession")
+                    if isinstance(sess, dict) and (
+                        (conn_id and sess.get("sessionId") == conn_id)
+                        or (port is not None and dev.get("port") == port and sess.get("operatorId") == identity)
+                    ):
+                        sess["revoked"] = True
+                        sess["expiresAt"] = 0
+                self.commit()
+            return 200, {"disconnected": True}
         target = data.get("id")
         if not self.can_connect(identity, operator, target):
             return 404, {}
@@ -824,11 +864,47 @@ class Relay:
             or session.get("revoked")
             or int(session.get("expiresAt", 0)) <= now
         ):
-            return 200, {"active": False, "serverTime": now}
+            return 200, {"active": False, "deviceId": identity, "protocolVersion": 2, "serverTime": now}
         op = self.state["operators"].get(session.get("operatorId"))
         if not op or op.get("connection") != session.get("sessionId") or not self.accounts.get(op["account"], {}).get("enabled"):
-            return 200, {"active": False, "serverTime": now}
-        return 200, {"active": True, "session": session, "serverTime": now}
+            return 200, {"active": False, "deviceId": identity, "protocolVersion": 2, "serverTime": now}
+        return 200, {"active": True, "deviceId": identity, "protocolVersion": 2, "session": session, "serverTime": now}
+
+    def health(self):
+        return 200, {
+            "ok": True,
+            "version": RELAY_VERSION,
+            "schemaVersion": self.state.get("schemaVersion", 2),
+            "sessionGrants": True,
+            "updatesChannel": True,
+            "serverTime": int(time.time()),
+        }
+
+    def updates_manifest(self):
+        configured = os.environ.get("JREMOTE_UPDATES_MANIFEST")
+        manifest_path = Path(configured) if configured else (self.directory / "updates" / "latest.json")
+        if not manifest_path.is_file():
+            return 404, {"available": False, "reason": "no_manifest_published"}
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 503, {"available": False, "reason": "invalid_manifest"}
+        if not isinstance(data, dict):
+            return 503, {"available": False, "reason": "invalid_manifest"}
+        version = data.get("version", "")
+        version_code = data.get("versionCode")
+        sha256 = str(data.get("sha256", "")).lower()
+        apk_url = data.get("apkUrl", "")
+        cert_sha256 = str(data.get("certSha256", "")).lower()
+        if (
+            not isinstance(version, str) or not APP_VERSION.fullmatch(version)
+            or type(version_code) is not int or version_code <= 0
+            or not SHA256_HEX.fullmatch(sha256)
+            or not isinstance(apk_url, str) or not apk_url.startswith("https://")
+            or cert_sha256 != PERMANENT_CERT_SHA256
+        ):
+            return 503, {"available": False, "reason": "manifest_validation_failed"}
+        return 200, data
 
     def revoke_device_sessions(self, identity):
         device = self.state["devices"].get(identity)
@@ -920,12 +996,17 @@ class Relay:
             del operators[key]
         ports = set()
         for record in self.state["devices"].values():
+            sess = record.get("activeSession")
+            if isinstance(sess, dict) and (record["account"] == username or sess.get("account") == username):
+                sess["revoked"] = True
+                sess["expiresAt"] = 0
             if record["account"] == username:
                 record["authorized"] = False
                 ports.add(record["port"])
         for operator in operators.values():
             if operator.get("port") in ports:
-                operator.pop("port")
+                operator.pop("port", None)
+                operator.pop("connection", None)
 
 
 def mail_transport():
@@ -985,6 +1066,26 @@ def send_verification(email, code):
 class Handler(BaseHTTPRequestHandler):
     timeout = 5
 
+    def _send_json(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0].removeprefix("/jremote")
+        with self.server.state_lock:
+            if path == "/health":
+                status, payload = self.server.relay.health()
+            elif path == "/updates/latest.json":
+                status, payload = self.server.relay.updates_manifest()
+            else:
+                status, payload = 404, {}
+        self._send_json(status, payload)
+
     def do_POST(self):
         path = self.path.removeprefix("/jremote")
         payload = {}
@@ -1026,9 +1127,9 @@ class Handler(BaseHTTPRequestHandler):
                         elif path in ("/alerts/publish", "/alerts/poll"):
                             status, payload = self.server.relay.alert(path, self.headers.get("Authorization", ""), data)
                         elif path in (
-                            "/devices", "/devices/name", "/devices/remove", "/connect", "/accounts", "/accounts/create",
-                            "/accounts/password", "/accounts/status", "/accounts/name", "/accounts/both",
-                            "/settings/save", "/settings/load"
+                            "/devices", "/devices/name", "/devices/remove", "/connect", "/disconnect",
+                            "/accounts", "/accounts/create", "/accounts/password", "/accounts/status",
+                            "/accounts/name", "/accounts/both", "/settings/save", "/settings/load"
                         ):
                             status, payload = self.server.relay.authenticated(
                                 path, self.headers.get("Authorization", ""), data

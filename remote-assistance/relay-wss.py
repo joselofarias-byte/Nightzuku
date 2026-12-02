@@ -91,11 +91,21 @@ async def send(ws, reader):
 
 
 async def monitor(ws, identity):
+    last_mtime_ns = -1
+    last_full_check = time.monotonic()
     while True:
-        await asyncio.sleep(5)
-        if authenticated(ws.request_headers) != identity:
-            await ws.close(1008)
-            return
+        await asyncio.sleep(0.5)
+        now = time.monotonic()
+        try:
+            mtime_ns = STATE.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = -1
+        if mtime_ns != last_mtime_ns or now - last_full_check >= 5.0:
+            last_mtime_ns = mtime_ns
+            last_full_check = now
+            if authenticated(ws.request_headers) != identity:
+                await ws.close(1008)
+                return
 
 
 async def tunnel(ws, _path):

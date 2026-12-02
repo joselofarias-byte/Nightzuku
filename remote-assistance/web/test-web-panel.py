@@ -49,6 +49,13 @@ class WebPanelTests(unittest.TestCase):
             status2 = targets.remove_device("d1")
             self.assertEqual(status2["devices"], [])
 
+    def test_disconnect_notifies_relay_session_cleanup(self):
+        targets = panel.PanelTargets("adb", relay=("remoto.jolufasoft.com", "tok", None))
+        targets.device_id = "d1"
+        with patch.object(panel, "relay_request", return_value={"disconnected": True}) as req:
+            targets.disconnect()
+            req.assert_called_once_with("remoto.jolufasoft.com", "disconnect", {}, "tok")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

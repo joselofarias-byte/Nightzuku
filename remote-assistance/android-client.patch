@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 6a5a392..564c6a3 100644
+index 6a5a392..f2bded6 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -95,6 +95,11 @@ val validatePublisherIdentity = tasks.register("validatePublisherIdentity") {
@@ -24,8 +24,8 @@ index 6a5a392..564c6a3 100644
          targetSdk = 36
 -        versionCode = 86
 -        versionName = "3.5.7"
-+        versionCode = 29
-+        versionName = "0.9.18-beta"
++        versionCode = 30
++        versionName = "0.9.19-beta"
 +        buildConfigField("String", "ASSIST_DEFAULT_SERVER", buildConfigString(assistDefaultServer.get()))
 +        buildConfigField("String", "ASSIST_TAILNET_SERVER", buildConfigString(assistTailnetServer.get()))
          testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -141,7 +141,7 @@ index 8cfd99a..0cead10 100644
  
      private fun show(content: @Composable () -> Unit) {
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 21f85d9..3f892f5 100644
+index 21f85d9..e852aa5 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -3,6 +3,26 @@
@@ -171,7 +171,15 @@ index 21f85d9..3f892f5 100644
      <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
      <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" android:maxSdkVersion="33" />
      <!-- Keeps a mirroring session and its remote audio alive while the app is not on screen. -->
-@@ -34,7 +54,8 @@
+@@ -17,6 +37,7 @@
+     -->
+     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
++    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+ 
+     <!--
+       libadb-android's AAR manifest declares no targetSdkVersion, so the merger implies the
+@@ -34,7 +55,8 @@
        everywhere. The mirror screen keeps the older Back on every version: see MirrorActivity.
      -->
      <application
@@ -181,7 +189,7 @@ index 21f85d9..3f892f5 100644
          android:dataExtractionRules="@xml/data_extraction_rules"
          android:enableOnBackInvokedCallback="false"
          tools:targetApi="33"
-@@ -45,34 +66,44 @@
+@@ -45,34 +67,44 @@
          android:supportsRtl="true"
          android:theme="@style/Theme.ScrcpyRemote">
  
@@ -248,7 +256,7 @@ index 21f85d9..3f892f5 100644
  
          <!--
            The older Back, on purpose: a mouse's Back button also arrives as a Back key, which the
-@@ -92,6 +123,24 @@
+@@ -92,6 +124,24 @@
              android:windowSoftInputMode="adjustResize"
              tools:targetApi="34" />
  
@@ -273,6 +281,23 @@ index 21f85d9..3f892f5 100644
          <service
              android:name=".session.MirrorSessionService"
              android:exported="false"
+@@ -114,6 +164,16 @@
+                 android:name="android.support.FILE_PROVIDER_PATHS"
+                 android:resource="@xml/shared_artefacts" />
+         </provider>
++
++        <provider
++            android:name="androidx.core.content.FileProvider"
++            android:authorities="${applicationId}.updates"
++            android:exported="false"
++            android:grantUriPermissions="true">
++            <meta-data
++                android:name="android.support.FILE_PROVIDER_PATHS"
++                android:resource="@xml/update_artefacts" />
++        </provider>
+     </application>
+ 
+ </manifest>
 diff --git a/app/src/main/assets/open-source/licenses/maplibre-native-LICENSE.txt b/app/src/main/assets/open-source/licenses/maplibre-native-LICENSE.txt
 new file mode 100644
 index 0000000..3b7caec
@@ -1353,10 +1378,10 @@ index 0000000..b5b2684
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
 new file mode 100644
-index 0000000..28416f3
+index 0000000..98dd59d
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareBackup.kt
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,218 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.content.Context
@@ -1365,6 +1390,16 @@ index 0000000..28416f3
 +import com.scrcpy.remote.assist.AssistedProfile
 +import com.scrcpy.remote.assist.ProfilePreset
 +import com.scrcpy.remote.scrcpy.AppPackage
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonArray
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.JsonPrimitive
++import kotlinx.serialization.json.boolean
++import kotlinx.serialization.json.contentOrNull
++import kotlinx.serialization.json.int
++import kotlinx.serialization.json.jsonArray
++import kotlinx.serialization.json.jsonObject
++import kotlinx.serialization.json.jsonPrimitive
 +import org.json.JSONArray
 +import org.json.JSONObject
 +import java.io.InputStream
@@ -1412,20 +1447,38 @@ index 0000000..28416f3
 +            care.getString(CareMapActivity.STYLE, "").orEmpty(), AssistedProfile.read(context))
 +    }
 +
-+    fun encode(config: Config): JSONObject {
-+        val data = JSONObject().put("servers", JSONArray(config.servers.sorted())).put("principal", config.principal)
-+            .put("backup", config.backup).put("areas", config.areas).put("interval", config.interval)
-+            .put("packages", config.packages).put("offline", config.offlineNumber).put("senders", config.senders)
-+            .put("contains", config.contains).put("numbers", config.numbers).put("map", config.mapStyle)
++    fun encodeToJsonString(config: Config): String {
++        val entries = linkedMapOf(
++            "servers" to JsonArray(config.servers.sorted().map(::JsonPrimitive)),
++            "principal" to JsonPrimitive(config.principal),
++            "backup" to JsonPrimitive(config.backup),
++            "areas" to JsonPrimitive(config.areas),
++            "interval" to JsonPrimitive(config.interval),
++            "packages" to JsonPrimitive(config.packages),
++            "offline" to JsonPrimitive(config.offlineNumber),
++            "senders" to JsonPrimitive(config.senders),
++            "contains" to JsonPrimitive(config.contains),
++            "numbers" to JsonPrimitive(config.numbers),
++            "map" to JsonPrimitive(config.mapStyle),
++        )
 +        config.profile?.let {
-+            data.put("profile", JSONObject().put("preset", it.preset.name).put("remote", it.remote)
-+                .put("alerts", it.alerts).put("care", it.care).put("largeText", it.largeText))
++            entries["profile"] = JsonObject(
++                linkedMapOf(
++                    "preset" to JsonPrimitive(it.preset.name),
++                    "remote" to JsonPrimitive(it.remote),
++                    "alerts" to JsonPrimitive(it.alerts),
++                    "care" to JsonPrimitive(it.care),
++                    "largeText" to JsonPrimitive(it.largeText),
++                ),
++            )
 +        }
-+        return data
++        return JsonObject(entries).toString()
 +    }
 +
++    fun encode(config: Config): JSONObject = JSONObject(encodeToJsonString(config))
++
 +    fun encrypt(config: Config, password: CharArray): ByteArray {
-+        val bytes = encode(config).toString().toByteArray(Charsets.UTF_8)
++        val bytes = encodeToJsonString(config).toByteArray(Charsets.UTF_8)
 +        require(bytes.size < MAX_BYTES - 64)
 +        val salt = ByteArray(SALT_BYTES).apply(random::nextBytes)
 +        val nonce = ByteArray(NONCE_BYTES).apply(random::nextBytes)
@@ -1439,23 +1492,42 @@ index 0000000..28416f3
 +        val salt = data.copyOfRange(header.size, header.size + SALT_BYTES)
 +        val nonce = data.copyOfRange(header.size + SALT_BYTES, start)
 +        val bytes = cipher(Cipher.DECRYPT_MODE, salt, nonce, password).doFinal(data, start, data.size - start)
-+        return decode(JSONObject(bytes.toString(Charsets.UTF_8)))
++        return decodeFromJsonString(bytes.toString(Charsets.UTF_8))
 +    }
 +
-+    fun decode(json: JSONObject): Config {
-+        fun field(name: String) = json.getString(name).also { require(it.length <= 8_192) }
-+        val known = json.getJSONArray("servers")
-+        require(known.length() <= 100)
-+        val hosts = (0 until known.length()).map(known::getString).toSet()
-+        val profile = json.optJSONObject("profile")?.let { data ->
-+            val preset = ProfilePreset.entries.firstOrNull { it.name == data.getString("preset") }
++    fun decode(json: JSONObject): Config = decodeFromJsonString(json.toString())
++
++    fun decodeFromJsonString(raw: String): Config {
++        val json = Json.parseToJsonElement(raw).jsonObject
++        fun field(name: String) = json.getValue(name).jsonPrimitive.content.also { require(it.length <= 8_192) }
++        val known = json.getValue("servers").jsonArray
++        require(known.size <= 100)
++        val hosts = known.map { it.jsonPrimitive.content }.toSet()
++        val profile = (json["profile"] as? JsonObject)?.let { data ->
++            val preset = ProfilePreset.entries.firstOrNull { it.name == data.getValue("preset").jsonPrimitive.content }
 +                ?: error("invalid profile")
-+            AssistedProfile(preset, data.getBoolean("remote"), data.getBoolean("alerts"),
-+                data.getBoolean("care"), data.getBoolean("largeText"))
++            AssistedProfile(
++                preset,
++                data.getValue("remote").jsonPrimitive.boolean,
++                data.getValue("alerts").jsonPrimitive.boolean,
++                data.getValue("care").jsonPrimitive.boolean,
++                data.getValue("largeText").jsonPrimitive.boolean,
++            )
 +        }
-+        val config = Config(hosts, field("principal"), field("backup"), field("areas"), json.getInt("interval"),
-+            field("packages"), field("offline"), field("senders"), field("contains"), field("numbers"),
-+            json.optString("map"), profile)
++        val config = Config(
++            hosts,
++            field("principal"),
++            field("backup"),
++            field("areas"),
++            json.getValue("interval").jsonPrimitive.int,
++            field("packages"),
++            field("offline"),
++            field("senders"),
++            field("contains"),
++            field("numbers"),
++            json["map"]?.jsonPrimitive?.contentOrNull.orEmpty(),
++            profile,
++        )
 +        require(config.servers.all(RelayLogin::validServer))
 +        require(config.mapStyle.isEmpty() || CareMapActivity.validStyle(config.mapStyle))
 +        require(listOf(config.principal, config.backup).all { it.isEmpty() || RelayLogin.validServer(it) })
@@ -2238,10 +2310,10 @@ index 0000000..afb2217
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
 new file mode 100644
-index 0000000..1cf87ec
+index 0000000..86d9b2f
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/alerts/CareService.kt
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,196 @@
 +package com.scrcpy.remote.alerts
 +
 +import android.Manifest
@@ -2346,6 +2418,8 @@ index 0000000..1cf87ec
 +            val previous = zoneStates.put(area, outside)
 +            if (previous == false && outside) RemoteAlerts.publishCare(this, RemoteAlerts.AREA,
 +                area.name, getString(R.string.care_area_exited))
++            else if (previous == true && !outside) RemoteAlerts.publishCare(this, RemoteAlerts.AREA,
++                area.name, getString(R.string.care_area_entered))
 +        }
 +        val interval = settings.getInt(CareSettings.INTERVAL, 60).coerceIn(15, 3600) * 1000L
 +        if (settings.getBoolean(CareSettings.SHARE, false) && (lastShared == 0L || elapsed - lastShared >= interval)) {
@@ -2406,8 +2480,13 @@ index 0000000..1cf87ec
 +                    lastSms = now
 +                    settings.edit().putLong("last_offline_sms", now).apply()
 +                    runCatching {
-+                        @Suppress("DEPRECATION")
-+                        SmsManager.getDefault().sendTextMessage(smsNumber, null, getString(R.string.care_offline_sms_text), null, null)
++                        val smsManager = if (android.os.Build.VERSION.SDK_INT >= 31) {
++                            getSystemService(SmsManager::class.java)
++                        } else {
++                            @Suppress("DEPRECATION")
++                            SmsManager.getDefault()
++                        }
++                        smsManager?.sendTextMessage(smsNumber, null, getString(R.string.care_offline_sms_text), null, null)
 +                    }
 +                }
 +            }
@@ -3015,13 +3094,14 @@ index 0000000..b9a06c2
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistBridgePolicy.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistBridgePolicy.kt
 new file mode 100644
-index 0000000..c32b1c8
+index 0000000..de2d0e7
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AssistBridgePolicy.kt
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,445 @@
 +package com.scrcpy.remote.assist
 +
 +import com.scrcpy.remote.scrcpy.AppPackage
++import com.scrcpy.remote.scrcpy.ScrcpyServerVersion
 +import com.scrcpy.remote.session.ApkInstall
 +import com.scrcpy.remote.session.DeviceSpecs
 +import java.util.concurrent.CopyOnWriteArrayList
@@ -3032,8 +3112,10 @@ index 0000000..c32b1c8
 + * Security invariants:
 + * - Never exposes a generic ADB shell (`shell:`, `sh`, `su`, arbitrary commands or command chaining).
 + * - Never permits privileged/daemon control services (`tcpip:`, `root:`, `remount:`, `reboot:`, `jdwp:`, `forward:`, `reverse:`).
-+ * - Verifies session grant identity, scope, expiration and revocation on every operation.
-+ * - Restricts `sync:` paths strictly to scrcpy server deployment and authorized install/Download transfers.
++ * - Verifies session grant identity, device binding, scope, expiration and revocation on every operation.
++ * - Restricts `sync:` paths strictly to the bundled scrcpy server (with SHA-256 integrity enforcement)
++ *   and authorized install/Download transfers.
++ * - Parses `com.genymobile.scrcpy.Server` invocations with a strict option-key allowlist and zero metacharacters.
 + */
 +internal object AssistBridgePolicy {
 +    enum class Capability { SCREEN_CONTROL, APP_MANAGEMENT }
@@ -3045,15 +3127,22 @@ index 0000000..c32b1c8
 +        val capabilities: Set<Capability>,
 +        val expiresAtMs: Long,
 +        @Volatile var revoked: Boolean = false,
++        val deviceId: String = "",
 +    ) {
 +        fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
-+            !revoked && nowMs < expiresAtMs && capabilities.isNotEmpty()
++            !revoked &&
++                nowMs < expiresAtMs &&
++                capabilities.isNotEmpty() &&
++                sessionId.isNotBlank() &&
++                controllerId.isNotBlank()
 +    }
 +
 +    data class Decision(
 +        val allowed: Boolean,
 +        val reason: String,
 +        val requiresSyncPathFilter: Boolean = false,
++        val requiresServerIntegrityPath: String? = null,
++        val expectedServerSha256: String? = null,
 +    )
 +
 +    data class AuditRecord(
@@ -3064,6 +3153,7 @@ index 0000000..c32b1c8
 +        val reason: String,
 +    )
 +
++    const val MAX_SYNC_GENERAL_BYTES: Long = 512L * 1024L * 1024L
 +    private const val MAX_AUDIT_RECORDS = 100
 +    private val auditLog = CopyOnWriteArrayList<AuditRecord>()
 +
@@ -3071,6 +3161,10 @@ index 0000000..c32b1c8
 +
 +    internal fun clearAuditForTests() {
 +        auditLog.clear()
++    }
++
++    internal fun recordExternalAudit(controllerId: String, operation: String, allowed: Boolean, reason: String) {
++        record(controllerId, operation, Decision(allowed, reason))
 +    }
 +
 +    private fun record(controllerId: String, operation: String, decision: Decision): Decision {
@@ -3082,6 +3176,9 @@ index 0000000..c32b1c8
 +        return decision
 +    }
 +
++    fun expectedServerForPath(path: String): ScrcpyServerVersion? =
++        ScrcpyServerVersion.entries.firstOrNull { it.remotePath == path }
++
 +    fun evaluate(
 +        destination: String,
 +        grant: SessionGrant?,
@@ -3092,6 +3189,12 @@ index 0000000..c32b1c8
 +        }
 +        if (grant.revoked) {
 +            return record(grant.controllerId, destination, Decision(false, "session_revoked"))
++        }
++        if (grant.sessionId.isBlank() || grant.controllerId.isBlank()) {
++            return record("invalid", destination, Decision(false, "invalid_session_identity"))
++        }
++        if (grant.capabilities.isEmpty()) {
++            return record(grant.controllerId, destination, Decision(false, "empty_session_scope"))
 +        }
 +        if (nowMs >= grant.expiresAtMs) {
 +            return record(grant.controllerId, destination, Decision(false, "session_expired"))
@@ -3117,8 +3220,8 @@ index 0000000..c32b1c8
 +    }
 +
 +    /**
-+     * Validates a path requested inside an ADB `sync:` frame (`STAT`, `RECV`, `SEND`).
-+     * Blocks path traversal and arbitrary filesystem reads/writes.
++     * Validates a path requested inside an ADB `sync:` frame (`STAT`, `SEND`).
++     * Blocks `RECV`, path traversal, malformed modes and arbitrary filesystem reads/writes.
 +     */
 +    fun isSyncPathAllowed(
 +        command: String,
@@ -3127,16 +3230,26 @@ index 0000000..c32b1c8
 +        nowMs: Long = System.currentTimeMillis(),
 +    ): Boolean {
 +        if (!grant.isActive(nowMs)) return false
-+        val path = rawPath.substringBefore(',')
-+        if (path.isBlank() || path.contains("..") || path.contains('\u0000') || path.contains('\\')) return false
-+        if (command !in setOf("STAT", "SEND", "RECV")) return false
-+        if (SCRCPY_SERVER_PATH.matches(path)) {
++        if (command !in setOf("STAT", "SEND")) return false
++        val commaIndex = rawPath.indexOf(',')
++        val path = if (commaIndex >= 0) {
++            if (command != "SEND") return false
++            val modePart = rawPath.substring(commaIndex + 1)
++            if (!SYNC_MODE_SUFFIX.matches(modePart)) return false
++            rawPath.substring(0, commaIndex)
++        } else {
++            rawPath
++        }
++        if (path.isBlank() || path.contains("..") || path.contains('\u0000') || path.contains('\\') || path.contains('\n') || path.contains('\r')) {
++            return false
++        }
++        if (expectedServerForPath(path) != null) {
 +            return Capability.SCREEN_CONTROL in grant.capabilities
 +        }
-+        if (command in setOf("STAT", "SEND") && INSTALL_APK_PATH.matches(path)) {
++        if (INSTALL_APK_PATH.matches(path)) {
 +            return Capability.APP_MANAGEMENT in grant.capabilities
 +        }
-+        if (command in setOf("STAT", "SEND") && DOWNLOAD_TRANSFER_PATH.matches(path)) {
++        if (DOWNLOAD_TRANSFER_PATH.matches(path)) {
 +            return Capability.APP_MANAGEMENT in grant.capabilities
 +        }
 +        return false
@@ -3165,7 +3278,7 @@ index 0000000..c32b1c8
 +    }
 +
 +    private fun evaluateShell(command: String, grant: SessionGrant): Decision {
-+        // Explicitly reject empty interactive shell (`shell:`) and shell meta-injection except exact fixed templates.
++        // Explicitly reject empty interactive shell (`shell:`).
 +        if (command.isBlank()) return Decision(false, "interactive_shell_denied")
 +
 +        // 1. Exact fixed safe read-only / screen-control commands
@@ -3177,10 +3290,15 @@ index 0000000..c32b1c8
 +            }
 +        }
 +
-+        // 2. Scrcpy server startup / listing (strict grammar, zero metacharacters)
-+        if (SCRCPY_SERVER_CMD.matches(command)) {
++        // 2. Scrcpy server startup / listing (strict grammar + bundled server integrity binding)
++        matchScrcpyServerCommand(command)?.let { server ->
 +            return if (Capability.SCREEN_CONTROL in grant.capabilities) {
-+                Decision(true, "scrcpy_server")
++                Decision(
++                    allowed = true,
++                    reason = "scrcpy_server",
++                    requiresServerIntegrityPath = server.remotePath,
++                    expectedServerSha256 = server.sha256,
++                )
 +            } else {
 +                Decision(false, "scope_denied_screen")
 +            }
@@ -3242,6 +3360,123 @@ index 0000000..c32b1c8
 +        return Decision(false, "shell_command_denied")
 +    }
 +
++    /**
++     * Strictly parses a `CLASSPATH=<bundled-server-jar> app_process / com.genymobile.scrcpy.Server <ver> <args...>`
++     * command with balanced quoting, zero shell metacharacters, exact bundled version matching,
++     * and an explicit allowlist of scrcpy server option keys.
++     */
++    internal fun matchScrcpyServerCommand(command: String): ScrcpyServerVersion? {
++        if (command.length > 2048 || command.any { it in FORBIDDEN_SHELL_CHARS }) return null
++        val tokens = tokenizeSafeArgs(command) ?: return null
++        if (tokens.size < 6) return null
++        val classpathToken = tokens[0]
++        if (!classpathToken.startsWith("CLASSPATH=")) return null
++        val serverPath = stripMatchingSingleQuotes(classpathToken.removePrefix("CLASSPATH=")) ?: return null
++        val server = expectedServerForPath(serverPath) ?: return null
++        if (tokens[1] != "app_process" || tokens[2] != "/" || tokens[3] != "com.genymobile.scrcpy.Server") {
++            return null
++        }
++        val versionToken = stripMatchingSingleQuotes(tokens[4]) ?: return null
++        if (versionToken != server.version) return null
++
++        val seenKeys = HashSet<String>()
++        for (i in 5 until tokens.size) {
++            val arg = stripMatchingSingleQuotes(tokens[i]) ?: return null
++            val eq = arg.indexOf('=')
++            if (eq <= 0) return null
++            val key = arg.substring(0, eq)
++            val value = arg.substring(eq + 1)
++            if (key !in ALLOWED_SCRCPY_OPTION_KEYS) return null
++            if (!seenKeys.add(key)) return null
++            if (value.length > 160 || !SAFE_SCRCPY_VALUE.matches(value)) return null
++        }
++        return server
++    }
++
++    private fun tokenizeSafeArgs(command: String): List<String>? {
++        val result = ArrayList<String>()
++        val current = StringBuilder()
++        var inSingleQuote = false
++        var i = 0
++        while (i < command.length) {
++            val ch = command[i]
++            when {
++                ch == '\'' -> {
++                    inSingleQuote = !inSingleQuote
++                    current.append(ch)
++                }
++                ch == ' ' && !inSingleQuote -> {
++                    if (current.isNotEmpty()) {
++                        result.add(current.toString())
++                        current.setLength(0)
++                    }
++                }
++                else -> current.append(ch)
++            }
++            i++
++        }
++        if (inSingleQuote) return null
++        if (current.isNotEmpty()) result.add(current.toString())
++        return result
++    }
++
++    private fun stripMatchingSingleQuotes(raw: String): String? {
++        if (!raw.contains('\'')) return raw
++        if (raw.length >= 2 && raw.startsWith('\'') && raw.endsWith('\'')) {
++            val inner = raw.substring(1, raw.length - 1)
++            return if ('\'' !in inner) inner else null
++        }
++        return null
++    }
++
++    private val FORBIDDEN_SHELL_CHARS = setOf(';', '&', '|', '`', '$', '(', ')', '<', '>', '\n', '\r', '\u0000', '\\', '"')
++    private val SAFE_SCRCPY_VALUE = Regex("""^[A-Za-z0-9_.,:/+@% -]*$""")
++    private val SYNC_MODE_SUFFIX = Regex("""^[0-9]{1,6}$""")
++
++    private val ALLOWED_SCRCPY_OPTION_KEYS = setOf(
++        "scid",
++        "log_level",
++        "tunnel_forward",
++        "video",
++        "audio",
++        "control",
++        "video_codec",
++        "video_bit_rate",
++        "max_fps",
++        "capture_orientation",
++        "video_encoder",
++        "video_codec_options",
++        "max_size",
++        "crop",
++        "audio_codec",
++        "audio_source",
++        "audio_dup",
++        "audio_bit_rate",
++        "audio_encoder",
++        "new_display",
++        "flex_display",
++        "display_ime_policy",
++        "display_id",
++        "stay_awake",
++        "keep_active",
++        "show_touches",
++        "power_off_on_close",
++        "power_on",
++        "clipboard_autosync",
++        "cleanup",
++        "list_apps",
++        "list_encoders",
++        "list_displays",
++        "list_camera_sizes",
++        "video_source",
++        "camera_id",
++        "camera_facing",
++        "camera_size",
++        "camera_ar",
++        "camera_fps",
++        "camera_high_speed",
++    )
++
 +    private val EXACT_SCREEN_COMMANDS = setOf(
 +        "getprop ro.build.version.sdk",
 +        "getprop ro.build.version.release",
@@ -3251,20 +3486,16 @@ index 0000000..c32b1c8
 +    )
 +
 +    private val SCRCPY_ABSTRACT_SOCKET = Regex("""^localabstract:scrcpy_[0-9a-f]{8}$""")
-+    private val SCRCPY_SERVER_PATH = Regex("""^/data/local/tmp/scrcpy-server-v[0-9]+\.[0-9]+\.[0-9]+$""")
 +    private val INSTALL_APK_PATH = Regex("""^/data/local/tmp/scrcpy-remote-install-[0-9a-f]{16,64}(?:-[0-9]{1,4})?\.apk$""")
 +    private val DOWNLOAD_TRANSFER_PATH = Regex("""^/sdcard/Download/[A-Za-z0-9._() -]{1,180}$""")
-+
-+    private val SCRCPY_SERVER_CMD = Regex(
-+        """^CLASSPATH='?/data/local/tmp/scrcpy-server-v[0-9]+\.[0-9]+\.[0-9]+'? app_process / com\.genymobile\.scrcpy\.Server [0-9]+\.[0-9]+\.[0-9]+(?: [a-z0-9_]+='?[A-Za-z0-9_.,:/+@%-]*'?)+$""",
-+    )
 +
 +    private val WEB_INPUT_KEYEVENT = Regex("""^input keyevent (?:3|4|19|20|21|22|23|187|224)$""")
 +    private val WEB_INPUT_TAP = Regex("""^input tap [0-9]{1,5} [0-9]{1,5}$""")
 +    private val WEB_INPUT_SWIPE = Regex("""^input swipe [0-9]{1,5} [0-9]{1,5} [0-9]{1,5} [0-9]{1,5} [0-9]{1,4}$""")
 +
++    // Accepts both single-space and legacy double-space (from empty filter interpolation in ScrcpySession).
 +    private val PM_LIST_CURRENT_USER = Regex(
-+        "^u=\\$\\(am get-current-user\\) && pm list packages (?:|-s |-d |-3 )--user \"\\\$u\"$",
++        "^u=\\$\\(am get-current-user\\) && pm list packages (?: ?|-s |-d |-3 )--user \"\\\$u\"$",
 +    )
 +    private val PM_LIST_EXPLICIT_USER = Regex(
 +        """^pm list packages --user [0-9]{1,9} (?:-3|-s)$""",
@@ -3275,6 +3506,7 @@ index 0000000..c32b1c8
 +    private val APP_PAGE_CMD = Regex(
 +        """^am start (?:--activity-clear-task )?(?:--display [0-9]{1,4} )?-a (?:android\.settings\.APPLICATION_DETAILS_SETTINGS|android\.intent\.action\.DELETE) -d '?package:([A-Za-z0-9_.]+)'?$""",
 +    )
++
 +    private fun matchAuthorizedAppAction(command: String): Boolean? {
 +        val lines = command.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
 +        if (lines.size != 5) return null
@@ -3369,10 +3601,10 @@ index 0000000..b17bc7b
 +class AssistDeviceAdmin : DeviceAdminReceiver()
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt
 new file mode 100644
-index 0000000..a04fb4e
+index 0000000..907d1cd
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AssistSsh.kt
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,201 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
@@ -3557,11 +3789,11 @@ index 0000000..a04fb4e
 +
 +internal object OperatorTunnel {
 +    // Accessed on the main thread. The mirror takes ownership until the session ends.
-+    private var connection: Pair<Int, Session>? = null
++    private var connection: Triple<Int, Session, () -> Unit>? = null
 +
-+    fun open(port: Int, session: Session) {
++    fun open(port: Int, session: Session, onClosed: () -> Unit = {}) {
 +        close()
-+        connection = port to session
++        connection = Triple(port, session, onClosed)
 +    }
 +
 +    fun isOpen(port: Int): Boolean = connection?.let { it.first == port && it.second.isConnected } == true
@@ -3570,7 +3802,8 @@ index 0000000..a04fb4e
 +        val current = connection ?: return
 +        if (port != null && current.first != port) return
 +        connection = null
-+        current.second.disconnect()
++        runCatching { current.second.disconnect() }
++        runCatching { current.third() }
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt b/app/src/main/java/com/scrcpy/remote/assist/AssistedProfile.kt
@@ -3647,10 +3880,10 @@ index 0000000..7b96290
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
 new file mode 100644
-index 0000000..9b8743c
+index 0000000..a32bde8
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/AvailabilityService.kt
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,471 @@
 +package com.scrcpy.remote.assist
 +
 +import android.app.Notification
@@ -3826,9 +4059,12 @@ index 0000000..9b8743c
 +    private suspend fun keepAvailable(profile: AssistProfile) {
 +        var retryDelay = 2_000L
 +        var hadPriorConnectedSession = false
++        var consecutiveConnectFailures = 0
++        var activeProfile = profile
++        val preferredServer = RelaySession.server(this, AssistRole.DEVICE).ifBlank { profile.tunnelServer.ifBlank { profile.host } }
 +        while (canNotify(this) && AssistConsent.accepted(this) && AssistPreferences(this).enabled) {
 +            val attemptStart = SystemClock.elapsedRealtime()
-+            val adbOk = LocalAdb.ready(this, profile.adbPort, restore = Build.VERSION.SDK_INT >= 30)
++            val adbOk = LocalAdb.ready(this, activeProfile.adbPort, restore = Build.VERSION.SDK_INT >= 30)
 +            if (!adbOk) {
 +                tunnelConnected = false
 +                publish(R.string.assist_wait_adb)
@@ -3836,8 +4072,14 @@ index 0000000..9b8743c
 +                withTimeoutOrNull(5_000L) { networkWakeup.await() }
 +                continue
 +            }
++            if (consecutiveConnectFailures >= 2 && DevicePresence.networkValidated(this)) {
++                val switched = ServerFailover.selectFailoverProfile(this, profile, preferredServer)
++                if (switched != null) {
++                    activeProfile = switched.second
++                }
++            }
 +            val session = try {
-+                AssistSsh.session(this, AssistRole.DEVICE, profile)
++                AssistSsh.session(this, AssistRole.DEVICE, activeProfile)
 +            } catch (_: Exception) {
 +                tunnelConnected = false
 +                publish(R.string.assist_key_error)
@@ -3852,7 +4094,7 @@ index 0000000..9b8743c
 +                currentCoroutineContext().ensureActive()
 +                val bridgeFactory = LocalAdbBridge.socketFactory(
 +                    context = this,
-+                    adbPort = profile.adbPort,
++                    adbPort = activeProfile.adbPort,
 +                    isAuthorized = {
 +                        running && canNotify(this) && AssistConsent.accepted(this) &&
 +                            AssistPreferences(this).enabled && AssistedProfile.read(this).remote
@@ -3861,8 +4103,9 @@ index 0000000..9b8743c
 +                )
 +                // In-process authenticated ADB bridge: no raw loopback port exposed, supports both
 +                // Android 11+ Wireless Debugging TLS and tcpip without requiring operator ADB pairing.
-+                session.setPortForwardingR(LOOPBACK, profile.relayPort, LOOPBACK, profile.adbPort, bridgeFactory)
++                session.setPortForwardingR(LOOPBACK, activeProfile.relayPort, LOOPBACK, activeProfile.adbPort, bridgeFactory)
 +                tunnelConnected = true
++                consecutiveConnectFailures = 0
 +                if (hadPriorConnectedSession) {
 +                    ServiceRecoveryManager.recordAutomaticRecovery(this, SystemClock.elapsedRealtime() - attemptStart)
 +                }
@@ -3879,15 +4122,20 @@ index 0000000..9b8743c
 +                while (session.isConnected && canNotify(this) && AssistConsent.accepted(this) && AssistPreferences(this).enabled) {
 +                    delay(2_500)
 +                    checks++
++                    // Confirm active session has not been revoked remotely while a controller is connected.
++                    if (checks % 2 == 0 && LocalAdbBridge.activeSessionCount.value > 0) {
++                        verifyActiveSessionWithRelay(activeProfile)
++                    }
 +                    // Periodically confirm local ADB still genuinely authenticates when no stream is active.
 +                    if (checks % 12 == 0 && LocalAdbBridge.activeSessionCount.value == 0) {
-+                        if (!LocalAdb.ready(this, profile.adbPort, restore = Build.VERSION.SDK_INT >= 30)) {
++                        if (!LocalAdb.ready(this, activeProfile.adbPort, restore = Build.VERSION.SDK_INT >= 30)) {
 +                            break
 +                        }
 +                    }
 +                }
 +            } catch (failure: JSchException) {
 +                currentCoroutineContext().ensureActive()
++                consecutiveConnectFailures++
 +                val error = if (DevicePresence.networkValidated(this)) sshError(failure) else R.string.assist_network_offline
 +                publish(error)
 +            } finally {
@@ -3902,6 +4150,30 @@ index 0000000..9b8743c
 +            retryDelay = (retryDelay * 2).coerceAtMost(30_000)
 +        }
 +        stopSelf()
++    }
++
++    private fun verifyActiveSessionWithRelay(profile: AssistProfile) {
++        val server = RelaySession.server(this, AssistRole.DEVICE)
++        val token = profile.presenceToken.ifBlank { profile.tunnelToken }
++        if (!RelayLogin.validServer(server) || token.isBlank()) return
++        try {
++            val res = RelayLogin.requestWithFailover(this, server, "devices/session", org.json.JSONObject(), token, 3_500).body
++            val active = res.optBoolean("active", false)
++            val grant = res.optJSONObject("session")
++            val revoked = !active || grant == null || grant.optBoolean("revoked", false)
++            val sid = grant?.optString("sessionId", "").orEmpty().ifBlank { null }
++            if (revoked) {
++                LocalAdbBridge.syncRemoteSessionState(null, sessionRevoked = true)
++            } else {
++                LocalAdbBridge.syncRemoteSessionState(sid, sessionRevoked = false)
++            }
++        } catch (error: LoginException) {
++            if (error.status in setOf(401, 403, 404)) {
++                LocalAdbBridge.syncRemoteSessionState(null, sessionRevoked = true)
++            }
++        } catch (_: Exception) {
++            // Transient network glitch: leave clock expiration & WSS monitor to govern teardown.
++        }
 +    }
 +
 +    private fun publish(@StringRes state: Int) {
@@ -4149,10 +4421,10 @@ index 0000000..313b079
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt b/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt
 new file mode 100644
-index 0000000..7dd71bd
+index 0000000..1737370
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/DevicePresence.kt
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,108 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
@@ -4173,12 +4445,18 @@ index 0000000..7dd71bd
 +        val lastStatus: String = "paused",
 +        val lastLatencyMs: Long = 0L,
 +        val lastError: String = "",
++        val activeServer: String = "",
++        val failoverActive: Boolean = false,
 +    )
 +
++    const val HEARTBEAT_ACTIVE_SESSION_INTERVAL_MS = 15_000L
 +    const val HEARTBEAT_INTERVAL_MS = 30_000L
 +    const val HEARTBEAT_POWER_SAVE_INTERVAL_MS = 45_000L
++    const val HEARTBEAT_OFFLINE_INTERVAL_MS = 60_000L
 +
 +    fun adaptiveIntervalMs(context: Context): Long {
++        if (!networkValidated(context)) return HEARTBEAT_OFFLINE_INTERVAL_MS
++        if (LocalAdbBridge.activeSessionCount.value > 0) return HEARTBEAT_ACTIVE_SESSION_INTERVAL_MS
 +        val powerSave = runCatching {
 +            context.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true
 +        }.getOrDefault(false)
@@ -4190,7 +4468,7 @@ index 0000000..7dd71bd
 +    val telemetry = _telemetry.asStateFlow()
 +
 +    fun networkValidated(context: Context): Boolean {
-+        val manager = context.getSystemService(ConnectivityManager::class.java)
++        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
 +        return manager.getNetworkCapabilities(manager.activeNetwork)
 +            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 +    }
@@ -4218,14 +4496,24 @@ index 0000000..7dd71bd
 +            .put("serviceRunning", serviceRunning)
 +        val started = System.currentTimeMillis()
 +        return try {
-+            RelayLogin.request(address, "devices/heartbeat", payload, token, 5_000)
++            val result = RelayLogin.requestWithFailover(context, address, "devices/heartbeat", payload, token, 5_000)
 +            val now = System.currentTimeMillis()
++            val body = result.body
++            if (body.has("sessionRevoked") || body.has("activeSessionId")) {
++                val revoked = body.optBoolean("sessionRevoked", false)
++                val serverSessionId = body.optString("activeSessionId", "").ifBlank { null }
++                if (revoked || (sessionActive && serverSessionId == null && body.has("activeSessionId"))) {
++                    LocalAdbBridge.syncRemoteSessionState(serverSessionId, revoked)
++                }
++            }
 +            _telemetry.value = HeartbeatTelemetry(
 +                lastSentAtMs = now,
 +                lastSucceededAtMs = now,
 +                lastStatus = state,
 +                lastLatencyMs = (now - started).coerceAtLeast(1L),
 +                lastError = "",
++                activeServer = result.host,
++                failoverActive = result.switched,
 +            )
 +            true
 +        } catch (error: Exception) {
@@ -4497,16 +4785,17 @@ index 0000000..710f836
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/LocalAdbBridge.kt b/app/src/main/java/com/scrcpy/remote/assist/LocalAdbBridge.kt
 new file mode 100644
-index 0000000..1494ae1
+index 0000000..7f0ea59
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/LocalAdbBridge.kt
-@@ -0,0 +1,717 @@
+@@ -0,0 +1,948 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
 +import android.os.Build
 +import com.jcraft.jsch.SocketFactory
 +import com.scrcpy.remote.adb.AdbDeviceConnection
++import com.scrcpy.remote.scrcpy.ScrcpyServerVersion
 +import java.io.Closeable
 +import java.io.EOFException
 +import java.io.IOException
@@ -4518,6 +4807,7 @@ index 0000000..1494ae1
 +import java.net.Socket
 +import java.nio.ByteBuffer
 +import java.nio.ByteOrder
++import java.security.MessageDigest
 +import java.util.concurrent.ArrayBlockingQueue
 +import java.util.concurrent.ConcurrentHashMap
 +import java.util.concurrent.CopyOnWriteArraySet
@@ -4526,17 +4816,26 @@ index 0000000..1494ae1
 +import kotlinx.coroutines.flow.MutableStateFlow
 +import kotlinx.coroutines.flow.asStateFlow
 +import kotlinx.coroutines.runBlocking
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonArray
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.booleanOrNull
++import kotlinx.serialization.json.contentOrNull
++import kotlinx.serialization.json.jsonPrimitive
++import kotlinx.serialization.json.longOrNull
 +import org.json.JSONObject
 +
 +/**
-+ * Capability-scoped, in-process ADB assistance bridge used by [AvailabilityService].
++ * Capability-scoped, fail-closed in-process ADB assistance bridge used by [AvailabilityService].
 + *
 + * Security model:
 + * - Zero listening ports exposed to other apps (ephemeral loopback pair validated by peer port).
-+ * - Verifies controller identity, scope, expiration and revocation before accepting streams.
-+ * - Enforces [AssistBridgePolicy] on every `A_OPEN` destination (blocking generic ADB shells,
-+ *   arbitrary commands, daemon control and disallowed `sync:` file paths).
-+ * - Tracks active controller metadata for transparent UI/notification display and immediate local revocation.
++ * - Strictly fail-closed: rejects unverifiable sessions, HTTP 404 legacy servers (requiring server update),
++ *   empty scopes, expired or revoked grants, and mismatched device identities.
++ * - Enforces [AssistBridgePolicy] on every `A_OPEN` destination and `sync:` frame.
++ * - Cryptographically verifies the bundled `scrcpy-server` SHA-256 both during `sync: SEND` and before
++ *   executing `app_process`, preventing trojanized JAR execution as shell UID 2000.
++ * - Supports immediate local and remote session revocation.
 + */
 +internal object LocalAdbBridge {
 +    private const val A_CNXN = 0x4e584e43
@@ -4549,7 +4848,8 @@ index 0000000..1494ae1
 +    private const val HEADER_BYTES = 24
 +    private const val MAX_BRIDGE_PAYLOAD = 256 * 1024
 +    private const val STREAM_CHUNK_BYTES = 64 * 1024
-+    private const val FALLBACK_SESSION_TTL_MS = 30 * 60 * 1000L
++    private const val MAX_CONCURRENT_STREAMS = 32
++    private const val MAX_SESSION_TTL_SECONDS = 4L * 3600L
 +
 +    interface UpstreamStream : Closeable {
 +        val input: InputStream
@@ -4561,12 +4861,20 @@ index 0000000..1494ae1
 +        fun open(destination: String): UpstreamStream
 +    }
 +
++    data class GrantResolution(
++        val grant: AssistBridgePolicy.SessionGrant?,
++        val errorCode: String = "",
++        val serverUpdateRequired: Boolean = false,
++    )
++
 +    private val activeBridges = CopyOnWriteArraySet<AdbWireSession>()
 +    private val _activeSessionCount = MutableStateFlow(0)
 +    val activeSessionCount = _activeSessionCount.asStateFlow()
 +    private val _activeControllerName = MutableStateFlow("")
 +    val activeControllerName = _activeControllerName.asStateFlow()
 +    @Volatile var lastBridgeError: String = ""
++        private set
++    @Volatile var serverUpdateRequired: Boolean = false
 +        private set
 +
 +    fun closeAll() {
@@ -4578,6 +4886,46 @@ index 0000000..1494ae1
 +        _activeControllerName.value = ""
 +    }
 +
++    /**
++     * Immediately revokes active bridges if the backend indicates no active session or a different session ID.
++     */
++    fun syncRemoteSessionState(activeSessionId: String?, sessionRevoked: Boolean) {
++        if (activeBridges.isEmpty()) return
++        if (sessionRevoked || activeSessionId.isNullOrBlank()) {
++            lastBridgeError = "session_revoked_remotely"
++            closeAll()
++            return
++        }
++        for (bridge in activeBridges.toList()) {
++            val currentId = bridge.sessionId
++            if (currentId.isNotBlank() && currentId != activeSessionId) {
++                lastBridgeError = "session_superseded_or_revoked"
++                bridge.revokeAndClose()
++            }
++        }
++    }
++
++    fun lastErrorDescription(): String = when (lastBridgeError) {
++        "server_update_required" ->
++            "El servidor de asistencia necesita actualizarse para verificar sesiones de forma segura."
++        "relay_session_not_active" ->
++            "No hay una sesión remota autorizada activa en el servidor."
++        "session_revoked", "session_revoked_remotely" ->
++            "La sesión de asistencia fue revocada."
++        "session_expired" ->
++            "La autorización de la sesión expiró."
++        "empty_session_scope" ->
++            "El servidor no concedió capacidades válidas para la sesión."
++        "device_identity_mismatch" ->
++            "La sesión no corresponde a la identidad de este dispositivo."
++        "local_consent_disabled" ->
++            "La asistencia remota no está autorizada localmente en este teléfono."
++        "scrcpy_server_hash_mismatch" ->
++            "Se bloqueó la ejecución porque la integridad del servidor scrcpy no coincide."
++        "" -> ""
++        else -> lastBridgeError
++    }
++
 +    fun revokeRemoteSessionsAsync(context: Context) {
 +        val app = context.applicationContext
 +        val server = RelaySession.server(app, AssistRole.DEVICE)
@@ -4585,71 +4933,132 @@ index 0000000..1494ae1
 +        val token = profile.presenceToken.ifBlank { profile.tunnelToken }
 +        if (!RelayLogin.validServer(server) || token.isBlank()) return
 +        Thread({
-+            runCatching { RelayLogin.request(server, "devices/revoke-sessions", JSONObject(), token, 4_000) }
++            runCatching {
++                RelayLogin.requestWithFailover(app, server, "devices/revoke-sessions", JSONObject(), token, 4_000)
++            }
 +        }, "jremote-revoke-sessions").apply { isDaemon = true }.start()
++    }
++
++    /**
++     * Pure, fail-closed parser for the `/jremote/devices/session` JSON response.
++     * Never grants default capabilities, never extends expired grants, and verifies identity & device binding.
++     */
++    internal fun parseRelaySessionGrant(
++        rawJson: String,
++        expectedDeviceId: String = "",
++        localRemoteAllowed: Boolean = true,
++        localAppManagementAllowed: Boolean = true,
++        nowMs: Long = System.currentTimeMillis(),
++    ): GrantResolution {
++        if (!localRemoteAllowed) {
++            return GrantResolution(null, "local_consent_disabled")
++        }
++        val res = runCatching { Json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
++            ?: return GrantResolution(null, "invalid_session_json")
++        if (res["active"]?.jsonPrimitive?.booleanOrNull != true) {
++            return GrantResolution(null, "relay_session_not_active")
++        }
++        val grantJson = res["session"] as? JsonObject
++            ?: return GrantResolution(null, "missing_session_payload")
++
++        if (grantJson["revoked"]?.jsonPrimitive?.booleanOrNull == true) {
++            return GrantResolution(null, "session_revoked")
++        }
++
++        val sessionId = grantJson["sessionId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
++        val controllerId = grantJson["operatorId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
++        if (sessionId.isBlank() || controllerId.isBlank()) {
++            return GrantResolution(null, "invalid_session_identity")
++        }
++
++        val responseDeviceId = (
++            res["deviceId"]?.jsonPrimitive?.contentOrNull
++                ?: grantJson["deviceId"]?.jsonPrimitive?.contentOrNull
++            )?.trim().orEmpty()
++        if (expectedDeviceId.isNotBlank() && responseDeviceId.isNotBlank() && responseDeviceId != expectedDeviceId) {
++            return GrantResolution(null, "device_identity_mismatch")
++        }
++
++        val rawScope = grantJson["scope"] as? JsonArray
++            ?: return GrantResolution(null, "empty_session_scope")
++        val caps = mutableSetOf<AssistBridgePolicy.Capability>()
++        for (item in rawScope) {
++            when (item.jsonPrimitive.contentOrNull) {
++                "screen_control" -> caps += AssistBridgePolicy.Capability.SCREEN_CONTROL
++                "app_management" -> if (localAppManagementAllowed) {
++                    caps += AssistBridgePolicy.Capability.APP_MANAGEMENT
++                }
++            }
++        }
++        if (caps.isEmpty()) {
++            return GrantResolution(null, "empty_session_scope")
++        }
++
++        val expiresSec = grantJson["expiresAt"]?.jsonPrimitive?.longOrNull ?: 0L
++        val serverNowSec = res["serverTime"]?.jsonPrimitive?.longOrNull ?: (nowMs / 1000L)
++        if (expiresSec <= 0L || expiresSec <= serverNowSec) {
++            return GrantResolution(null, "session_expired")
++        }
++        val remainingSec = (expiresSec - serverNowSec).coerceAtMost(MAX_SESSION_TTL_SECONDS)
++        val grant = AssistBridgePolicy.SessionGrant(
++            sessionId = sessionId,
++            controllerId = controllerId,
++            controllerName = grantJson["operatorName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
++                .ifBlank { "Controlador autorizado" },
++            capabilities = caps,
++            expiresAtMs = nowMs + remainingSec * 1000L,
++            revoked = false,
++            deviceId = responseDeviceId.ifBlank { expectedDeviceId },
++        )
++        return GrantResolution(grant)
++    }
++
++    internal fun handleGrantHttpError(status: Int): GrantResolution = when (status) {
++        404 -> GrantResolution(null, "server_update_required", serverUpdateRequired = true)
++        401, 403 -> GrantResolution(null, "relay_session_unauthorized_$status")
++        else -> GrantResolution(null, "relay_session_http_$status")
 +    }
 +
 +    private fun resolveRelaySessionGrant(context: Context): AssistBridgePolicy.SessionGrant? {
 +        val app = context.applicationContext
++        val localProfile = AssistedProfile.read(app)
++        if (!localProfile.remote || !AssistConsent.accepted(app)) {
++            lastBridgeError = "local_consent_disabled"
++            return null
++        }
 +        val server = RelaySession.server(app, AssistRole.DEVICE)
 +        val profile = AssistPreferences(app).profile(AssistRole.DEVICE)
 +        val token = profile.presenceToken.ifBlank { profile.tunnelToken }
-+        val localProfile = AssistedProfile.read(app)
-+        if (!localProfile.remote) return null
++        if (!RelayLogin.validServer(server) || token.isBlank()) {
++            lastBridgeError = "relay_credentials_missing"
++            return null
++        }
++        val expectedDeviceId = app.getSharedPreferences("relay_login", Context.MODE_PRIVATE)
++            .getString("deviceId", "").orEmpty()
 +
-+        if (RelayLogin.validServer(server) && token.isNotBlank()) {
-+            try {
-+                val res = RelayLogin.request(server, "devices/session", JSONObject(), token, 4_000)
-+                if (!res.optBoolean("active", false)) {
-+                    lastBridgeError = "relay_session_not_active"
-+                    return null
-+                }
-+                val grantJson = res.optJSONObject("session") ?: return null
-+                val rawScope = grantJson.optJSONArray("scope")
-+                val caps = mutableSetOf<AssistBridgePolicy.Capability>()
-+                if (rawScope != null) {
-+                    for (i in 0 until rawScope.length()) {
-+                        when (rawScope.optString(i)) {
-+                            "screen_control" -> caps += AssistBridgePolicy.Capability.SCREEN_CONTROL
-+                            "app_management" -> caps += AssistBridgePolicy.Capability.APP_MANAGEMENT
-+                        }
-+                    }
-+                }
-+                if (caps.isEmpty()) caps += AssistBridgePolicy.Capability.SCREEN_CONTROL
-+                val expiresSec = grantJson.optLong("expiresAt", 0L)
-+                val serverNowSec = res.optLong("serverTime", System.currentTimeMillis() / 1000L)
-+                val remainingMs = ((expiresSec - serverNowSec).coerceIn(15L, 4L * 3600L)) * 1000L
-+                return AssistBridgePolicy.SessionGrant(
-+                    sessionId = grantJson.optString("sessionId", "relay-session"),
-+                    controllerId = grantJson.optString("operatorId", "verified-controller"),
-+                    controllerName = grantJson.optString("operatorName", "Controlador autorizado"),
-+                    capabilities = caps,
-+                    expiresAtMs = System.currentTimeMillis() + remainingMs,
-+                    revoked = grantJson.optBoolean("revoked", false),
-+                )
-+            } catch (error: LoginException) {
-+                // Only fall back when talking to an older relay that lacks /devices/session (404).
-+                if (error.status != 404) {
-+                    lastBridgeError = "relay_session_http_${error.status}"
-+                    return null
-+                }
-+            } catch (_: Exception) {
-+                lastBridgeError = "relay_session_unreachable"
-+                return null
-+            }
++        val resolution = try {
++            val res = RelayLogin.requestWithFailover(app, server, "devices/session", JSONObject(), token, 4_000)
++            serverUpdateRequired = false
++            parseRelaySessionGrant(
++                rawJson = res.body.toString(),
++                expectedDeviceId = expectedDeviceId,
++                localRemoteAllowed = localProfile.remote,
++                localAppManagementAllowed = true,
++            )
++        } catch (error: LoginException) {
++            handleGrantHttpError(error.status)
++        } catch (_: Exception) {
++            GrantResolution(null, "relay_session_unreachable")
 +        }
 +
-+        // Legacy relay compatibility fallback: still enforces strict allowlist & bounded TTL.
-+        return AssistBridgePolicy.SessionGrant(
-+            sessionId = "legacy-relay-session",
-+            controllerId = "authorized-tunnel",
-+            controllerName = "Controlador autorizado",
-+            capabilities = setOf(
-+                AssistBridgePolicy.Capability.SCREEN_CONTROL,
-+                AssistBridgePolicy.Capability.APP_MANAGEMENT,
-+            ),
-+            expiresAtMs = System.currentTimeMillis() + FALLBACK_SESSION_TTL_MS,
-+        )
++        serverUpdateRequired = resolution.serverUpdateRequired
++        if (resolution.grant == null) {
++            lastBridgeError = resolution.errorCode.ifBlank { "controller_grant_rejected" }
++            AssistBridgePolicy.recordExternalAudit("relay", "session_grant", false, lastBridgeError)
++            return null
++        }
++        lastBridgeError = ""
++        return resolution.grant
 +    }
 +
 +    fun socketFactory(
@@ -4684,18 +5093,7 @@ index 0000000..1494ae1
 +
 +    internal fun createBridgedSocket(
 +        openUpstream: () -> UpstreamAdb,
-+        resolveGrant: () -> AssistBridgePolicy.SessionGrant? = {
-+            AssistBridgePolicy.SessionGrant(
-+                sessionId = "local-test-session",
-+                controllerId = "test-controller",
-+                controllerName = "Test Controller",
-+                capabilities = setOf(
-+                    AssistBridgePolicy.Capability.SCREEN_CONTROL,
-+                    AssistBridgePolicy.Capability.APP_MANAGEMENT,
-+                ),
-+                expiresAtMs = System.currentTimeMillis() + FALLBACK_SESSION_TTL_MS,
-+            )
-+        },
++        resolveGrant: () -> AssistBridgePolicy.SessionGrant?,
 +        isAuthorized: () -> Boolean = { true },
 +        banner: String = "device::features=shell_v2,cmd\u0000",
 +        onSessionChanged: (Int) -> Unit = {},
@@ -4772,13 +5170,17 @@ index 0000000..1494ae1
 +    }
 +
 +    /**
-+     * Stateful ADB `sync:` frame inspector: inspects every client `STAT`/`RECV`/`SEND`/`DATA`/`DONE`/`QUIT`
-+     * request and rejects any disallowed path before forwarding a single byte to `adbd`.
++     * Stateful ADB `sync:` frame inspector:
++     * - Inspects every client `STAT`/`SEND`/`DATA`/`DONE`/`QUIT` request (blocks `RECV` and unknown commands).
++     * - Rejects any disallowed path before forwarding a single byte to `adbd`.
++     * - Enforces exact size and SHA-256 integrity on `scrcpy-server` uploads before forwarding `DONE`.
 +     */
 +    internal class SyncValidatingOutputStream(
 +        private val delegate: OutputStream,
 +        private val grant: AssistBridgePolicy.SessionGrant,
 +        private val isAuthorized: () -> Boolean,
++        private val onServerUploadStarted: (String) -> Unit = {},
++        private val onServerUploadVerified: (String, String) -> Unit = { _, _ -> },
 +    ) : OutputStream() {
 +        private enum class State { HEADER, PATH, DATA }
 +
@@ -4790,6 +5192,10 @@ index 0000000..1494ae1
 +        private var pathBuf = ByteArray(0)
 +        private var pathPos = 0
 +        private var sendAuthorized = false
++        private var activeSendPath = ""
++        private var activeExpectedServer: ScrcpyServerVersion? = null
++        private var activeDigest: MessageDigest? = null
++        private var totalSendBytes = 0L
 +
 +        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
 +
@@ -4811,7 +5217,7 @@ index 0000000..1494ae1
 +                            currentCmd = String(headerBuf, 0, 4, Charsets.US_ASCII)
 +                            val arg = ByteBuffer.wrap(headerBuf, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
 +                            when (currentCmd) {
-+                                "STAT", "RECV", "SEND" -> {
++                                "STAT", "SEND" -> {
 +                                    if (arg !in 1..512) throw IOException("Invalid sync path length: $arg")
 +                                    pathBuf = ByteArray(arg)
 +                                    pathPos = 0
@@ -4822,18 +5228,53 @@ index 0000000..1494ae1
 +                                    if (!sendAuthorized || arg !in 0..(64 * 1024)) {
 +                                        throw IOException("Unauthorized sync DATA frame")
 +                                    }
++                                    val limit = activeExpectedServer?.size?.toLong() ?: AssistBridgePolicy.MAX_SYNC_GENERAL_BYTES
++                                    if (totalSendBytes + arg > limit) {
++                                        AssistBridgePolicy.recordExternalAudit(
++                                            grant.controllerId, "sync:DATA:$activeSendPath", false, "sync_size_exceeded",
++                                        )
++                                        throw IOException("Sync payload exceeds allowed size")
++                                    }
 +                                    delegate.write(headerBuf, 0, 8)
 +                                    expectedBytes = arg
 +                                    state = if (arg > 0) State.DATA else State.HEADER
 +                                }
 +                                "DONE" -> {
 +                                    if (!sendAuthorized) throw IOException("Unauthorized sync DONE frame")
++                                    val serverSpec = activeExpectedServer
++                                    if (serverSpec != null) {
++                                        val actualHex = activeDigest!!.digest()
++                                            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
++                                        if (totalSendBytes != serverSpec.size.toLong() ||
++                                            !actualHex.equals(serverSpec.sha256, ignoreCase = true)
++                                        ) {
++                                            AssistBridgePolicy.recordExternalAudit(
++                                                grant.controllerId,
++                                                "sync:DONE:$activeSendPath",
++                                                false,
++                                                "scrcpy_server_hash_mismatch",
++                                            )
++                                            sendAuthorized = false
++                                            activeExpectedServer = null
++                                            activeDigest = null
++                                            throw IOException("Bundled scrcpy-server SHA-256 verification failed")
++                                        }
++                                        onServerUploadVerified(activeSendPath, actualHex)
++                                    }
 +                                    sendAuthorized = false
++                                    activeSendPath = ""
++                                    activeExpectedServer = null
++                                    activeDigest = null
++                                    totalSendBytes = 0L
 +                                    delegate.write(headerBuf, 0, 8)
 +                                    state = State.HEADER
 +                                }
 +                                "QUIT" -> {
 +                                    sendAuthorized = false
++                                    activeSendPath = ""
++                                    activeExpectedServer = null
++                                    activeDigest = null
++                                    totalSendBytes = 0L
 +                                    delegate.write(headerBuf, 0, 8)
 +                                    state = State.HEADER
 +                                }
@@ -4849,9 +5290,31 @@ index 0000000..1494ae1
 +                        if (pathPos == expectedBytes) {
 +                            val rawPath = String(pathBuf, Charsets.UTF_8)
 +                            if (!AssistBridgePolicy.isSyncPathAllowed(currentCmd, rawPath, grant)) {
++                                AssistBridgePolicy.recordExternalAudit(
++                                    grant.controllerId, "sync:$currentCmd:$rawPath", false, "sync_path_denied",
++                                )
 +                                throw IOException("Sync path denied by policy")
 +                            }
-+                            sendAuthorized = currentCmd == "SEND"
++                            if (currentCmd == "SEND") {
++                                val cleanPath = rawPath.substringBefore(',')
++                                sendAuthorized = true
++                                activeSendPath = cleanPath
++                                totalSendBytes = 0L
++                                val serverSpec = AssistBridgePolicy.expectedServerForPath(cleanPath)
++                                activeExpectedServer = serverSpec
++                                activeDigest = if (serverSpec != null) {
++                                    onServerUploadStarted(cleanPath)
++                                    MessageDigest.getInstance("SHA-256")
++                                } else {
++                                    null
++                                }
++                            } else {
++                                sendAuthorized = false
++                                activeSendPath = ""
++                                activeExpectedServer = null
++                                activeDigest = null
++                                totalSendBytes = 0L
++                            }
 +                            delegate.write(headerBuf, 0, 8)
 +                            delegate.write(pathBuf, 0, pathBuf.size)
 +                            state = State.HEADER
@@ -4859,6 +5322,8 @@ index 0000000..1494ae1
 +                    }
 +                    State.DATA -> {
 +                        val take = minOf(expectedBytes, end - cursor)
++                        activeDigest?.update(b, cursor, take)
++                        totalSendBytes += take
 +                        delegate.write(b, cursor, take)
 +                        expectedBytes -= take
 +                        cursor += take
@@ -4885,6 +5350,7 @@ index 0000000..1494ae1
 +        private val writeLock = Any()
 +        private val nextRemoteId = AtomicInteger(0)
 +        private val streams = ConcurrentHashMap<Int, BridgedStream>()
++        private val verifiedServerHashes = ConcurrentHashMap<String, String>()
 +        @Volatile private var upstream: UpstreamAdb? = null
 +        @Volatile private var sessionGrant: AssistBridgePolicy.SessionGrant? = null
 +        @Volatile private var protocolVersion: Int = A_VERSION_SKIP_CHECKSUM
@@ -4893,6 +5359,7 @@ index 0000000..1494ae1
 +        private val output = socket.getOutputStream()
 +
 +        val controllerName: String get() = sessionGrant?.controllerName.orEmpty()
++        val sessionId: String get() = sessionGrant?.sessionId.orEmpty()
 +
 +        fun start() {
 +            Thread(::runLoop, "jremote-adb-bridge").apply { isDaemon = true }.start()
@@ -4951,9 +5418,13 @@ index 0000000..1494ae1
 +
 +        private fun handleConnect(packet: Packet) {
 +            if (!isAuthorized()) throw IOException("Assistance revoked")
++            if (upstream != null || sessionGrant != null) {
++                lastBridgeError = "duplicate_cnxn_rejected"
++                throw IOException("Duplicate ADB CNXN rejected")
++            }
 +            val grant = resolveGrant()
 +            if (grant == null || !grant.isActive()) {
-+                lastBridgeError = "controller_grant_rejected"
++                if (lastBridgeError.isBlank()) lastBridgeError = "controller_grant_rejected"
 +                throw IOException("Controller session grant rejected")
 +            }
 +            val opened = openUpstream()
@@ -4968,11 +5439,41 @@ index 0000000..1494ae1
 +            lastBridgeError = ""
 +        }
 +
++        private fun verifyOnDeviceServerHash(activeUpstream: UpstreamAdb, path: String, expectedSha256: String): Boolean {
++            if (verifiedServerHashes[path].equals(expectedSha256, ignoreCase = true)) {
++                return true
++            }
++            val cmd = "shell:sha256sum '$path'"
++            val output = try {
++                activeUpstream.open(cmd).use { stream ->
++                    val buf = ByteArray(256)
++                    val sb = StringBuilder()
++                    while (sb.length < 256) {
++                        val n = stream.input.read(buf)
++                        if (n <= 0) break
++                        sb.append(String(buf, 0, n, Charsets.UTF_8))
++                    }
++                    sb.toString().trim()
++                }
++            } catch (_: Exception) {
++                return false
++            }
++            val actualHash = output.substringBefore(' ').trim()
++            val ok = actualHash.length == 64 && actualHash.equals(expectedSha256, ignoreCase = true)
++            if (ok) verifiedServerHashes[path] = actualHash
++            return ok
++        }
++
 +        private fun handleOpen(packet: Packet) {
 +            val clientLocalId = packet.arg0
 +            val activeUpstream = upstream
 +            val grant = sessionGrant
 +            if (activeUpstream == null || grant == null || !isAuthorized() || !grant.isActive()) {
++                sendPacket(A_CLSE, 0, clientLocalId, null, 0, 0)
++                return
++            }
++            if (streams.size >= MAX_CONCURRENT_STREAMS) {
++                lastBridgeError = "max_concurrent_streams"
 +                sendPacket(A_CLSE, 0, clientLocalId, null, 0, 0)
 +                return
 +            }
@@ -4988,6 +5489,18 @@ index 0000000..1494ae1
 +            val remoteId = nextRemoteId.incrementAndGet()
 +            Thread({
 +                try {
++                    val integrityPath = decision.requiresServerIntegrityPath
++                    val expectedHash = decision.expectedServerSha256
++                    if (integrityPath != null && expectedHash != null) {
++                        if (!verifyOnDeviceServerHash(activeUpstream, integrityPath, expectedHash)) {
++                            lastBridgeError = "scrcpy_server_hash_mismatch"
++                            AssistBridgePolicy.recordExternalAudit(
++                                grant.controllerId, destination, false, "scrcpy_server_hash_mismatch",
++                            )
++                            sendPacket(A_CLSE, 0, clientLocalId, null, 0, 0)
++                            return@Thread
++                        }
++                    }
 +                    val rawStream = activeUpstream.open(destination)
 +                    if (closed.get() || !isAuthorized() || !grant.isActive()) {
 +                        runCatching { rawStream.close() }
@@ -4997,8 +5510,13 @@ index 0000000..1494ae1
 +                    val guardedStream = if (decision.requiresSyncPathFilter) {
 +                        object : UpstreamStream {
 +                            override val input: InputStream = rawStream.input
-+                            override val output: OutputStream =
-+                                SyncValidatingOutputStream(rawStream.output, grant, isAuthorized)
++                            override val output: OutputStream = SyncValidatingOutputStream(
++                                delegate = rawStream.output,
++                                grant = grant,
++                                isAuthorized = isAuthorized,
++                                onServerUploadStarted = { path -> verifiedServerHashes.remove(path) },
++                                onServerUploadVerified = { path, sha -> verifiedServerHashes[path] = sha },
++                            )
 +                            override fun close() = rawStream.close()
 +                        }
 +                    } else {
@@ -5068,6 +5586,7 @@ index 0000000..1494ae1
 +            if (!closed.compareAndSet(false, true)) return
 +            val all = streams.values.toList()
 +            streams.clear()
++            verifiedServerHashes.clear()
 +            for (stream in all) {
 +                stream.closeLocally()
 +            }
@@ -5917,12 +6436,13 @@ index 0000000..9d9516c
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt b/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt
 new file mode 100644
-index 0000000..c8dcc5d
+index 0000000..b9504ab
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/RelayLogin.kt
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,80 @@
 +package com.scrcpy.remote.assist
 +
++import android.content.Context
 +import org.json.JSONObject
 +import java.io.IOException
 +import java.net.URL
@@ -5931,6 +6451,12 @@ index 0000000..c8dcc5d
 +internal class LoginException(val status: Int) : IOException()
 +
 +internal object RelayLogin {
++    data class FailoverResponse(
++        val host: String,
++        val body: JSONObject,
++        val switched: Boolean,
++    )
++
 +    fun resolveServer(input: String): String = input.trim().lowercase(java.util.Locale.ROOT)
 +
 +    fun displayServer(server: String): String = resolveServer(server)
@@ -5960,6 +6486,25 @@ index 0000000..c8dcc5d
 +        } finally {
 +            connection.disconnect()
 +        }
++    }
++
++    /**
++     * Executes an API call with automatic failover across healthy JolufaSoft relay candidates.
++     * Auth/protocol 4xx errors fail closed immediately without silently switching hosts.
++     */
++    fun requestWithFailover(
++        context: Context,
++        preferredServer: String,
++        path: String,
++        body: JSONObject,
++        token: String = "",
++        timeoutMs: Int? = null,
++    ): FailoverResponse {
++        val candidates = ServerFailover.candidateServers(context, preferredServer)
++        val result = ServerFailover.executeWithFailover(candidates, preferredServer) { host ->
++            request(host, path, body, token, timeoutMs)
++        }
++        return FailoverResponse(result.host, result.value, result.switched)
 +    }
 +
 +    fun profile(response: JSONObject, server: String, user: String, token: String = ""): AssistProfile {
@@ -6135,21 +6680,30 @@ index 0000000..ecf001d
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/ServerFailover.kt b/app/src/main/java/com/scrcpy/remote/assist/ServerFailover.kt
 new file mode 100644
-index 0000000..4a99d6c
+index 0000000..4ac6d0f
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/ServerFailover.kt
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,332 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
 +import android.os.SystemClock
 +import com.scrcpy.remote.BuildConfig
++import java.io.IOException
 +import java.net.URL
++import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.atomic.AtomicInteger
 +import javax.net.ssl.HttpsURLConnection
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import org.json.JSONObject
 +
 +/**
-+ * Automatic server reachability check and failover between JolufaSoft's primary HTTPS relay
-+ * and configured backup/Tailscale endpoints without exposing infrastructure details to end users.
++ * Active server failover, circuit-breaker cooldowns, and failback hysteresis between JolufaSoft's
++ * primary HTTPS relay and configured backup/Tailscale endpoints.
++ *
++ * Preserves device identity, authentication tokens, and SSH host-key pinning across switches
++ * without exposing infrastructure internals to end users.
 + */
 +internal object ServerFailover {
 +    data class ProbeResult(
@@ -6157,7 +6711,51 @@ index 0000000..4a99d6c
 +        val reachable: Boolean,
 +        val httpCode: Int,
 +        val latencyMs: Long,
++        val sessionGrantsSupported: Boolean = false,
++        val serverVersion: String = "",
 +    )
++
++    data class EndpointHealth(
++        val host: String,
++        val consecutiveFailures: Int = 0,
++        val cooldownUntilMs: Long = 0L,
++        val lastLatencyMs: Long = 0L,
++        val sessionGrantsSupported: Boolean = true,
++        val serverVersion: String = "",
++        val lastSuccessAtMs: Long = 0L,
++    )
++
++    data class FailoverSnapshot(
++        val activeHost: String = "",
++        val primaryHost: String = "",
++        val usingFallback: Boolean = false,
++        val switchCount: Int = 0,
++        val lastReason: String = "",
++        val lastSwitchAtMs: Long = 0L,
++    )
++
++    data class ExecutionResult<T>(
++        val host: String,
++        val value: T,
++        val switched: Boolean,
++    )
++
++    private const val BASE_COOLDOWN_MS = 15_000L
++    private const val MAX_COOLDOWN_MS = 120_000L
++    private const val PRIMARY_RECHECK_INTERVAL_MS = 90_000L
++
++    private val healthByHost = ConcurrentHashMap<String, EndpointHealth>()
++    private val switchCounter = AtomicInteger(0)
++    private val _snapshot = MutableStateFlow(FailoverSnapshot())
++    val snapshot = _snapshot.asStateFlow()
++    @Volatile private var lastPrimaryRecheckMs = 0L
++
++    internal fun resetForTests() {
++        healthByHost.clear()
++        switchCounter.set(0)
++        lastPrimaryRecheckMs = 0L
++        _snapshot.value = FailoverSnapshot()
++    }
 +
 +    fun candidateServers(context: Context, preferred: String = ""): List<String> {
 +        val prefs = context.getSharedPreferences("relay_login", Context.MODE_PRIVATE)
@@ -6173,10 +6771,175 @@ index 0000000..4a99d6c
 +            .distinct()
 +    }
 +
++    /**
++     * Orders candidates so healthy hosts are tried first, preferring the current active host
++     * (with periodic primary failback) and pushing cooled-down failing hosts to the end.
++     */
++    internal fun orderCandidates(
++        candidates: List<String>,
++        preferred: String = "",
++        nowMs: Long = System.currentTimeMillis(),
++    ): List<String> {
++        val normalized = candidates.map(RelayLogin::resolveServer).filter(RelayLogin::validServer).distinct()
++        if (normalized.isEmpty()) return emptyList()
++
++        val primary = RelayLogin.resolveServer(preferred).takeIf { it in normalized } ?: normalized.first()
++        val currentActive = _snapshot.value.activeHost.takeIf { it in normalized }
++        val shouldTryPrimary = currentActive == null ||
++            currentActive == primary ||
++            (nowMs - lastPrimaryRecheckMs >= PRIMARY_RECHECK_INTERVAL_MS && !isInCooldown(primary, nowMs))
++
++        val prioritized = buildList {
++            if (shouldTryPrimary) {
++                add(primary)
++            } else {
++                add(currentActive)
++            }
++            for (host in normalized) {
++                if (host !in this) add(host)
++            }
++        }
++        val healthy = prioritized.filterNot { isInCooldown(it, nowMs) }
++        val cooledDown = prioritized.filter { isInCooldown(it, nowMs) }
++        return healthy + cooledDown
++    }
++
++    private fun isInCooldown(host: String, nowMs: Long): Boolean {
++        val state = healthByHost[host] ?: return false
++        return state.cooldownUntilMs > nowMs
++    }
++
++    internal fun recordSuccess(
++        host: String,
++        preferred: String,
++        latencyMs: Long = 0L,
++        reason: String = "",
++        nowMs: Long = System.currentTimeMillis(),
++    ) {
++        val prev = healthByHost[host]
++        healthByHost[host] = EndpointHealth(
++            host = host,
++            consecutiveFailures = 0,
++            cooldownUntilMs = 0L,
++            lastLatencyMs = latencyMs,
++            sessionGrantsSupported = prev?.sessionGrantsSupported ?: true,
++            serverVersion = prev?.serverVersion.orEmpty(),
++            lastSuccessAtMs = nowMs,
++        )
++        val normalizedPreferred = RelayLogin.resolveServer(preferred).ifBlank { host }
++        val priorActive = _snapshot.value.activeHost
++        val switched = priorActive.isNotBlank() && priorActive != host
++        if (host == normalizedPreferred) {
++            lastPrimaryRecheckMs = nowMs
++        }
++        val count = if (switched) switchCounter.incrementAndGet() else switchCounter.get()
++        _snapshot.value = FailoverSnapshot(
++            activeHost = host,
++            primaryHost = normalizedPreferred,
++            usingFallback = host != normalizedPreferred,
++            switchCount = count,
++            lastReason = if (switched) reason.ifBlank { "conmutación automática" } else _snapshot.value.lastReason,
++            lastSwitchAtMs = if (switched) nowMs else _snapshot.value.lastSwitchAtMs,
++        )
++    }
++
++    internal fun recordFailure(
++        host: String,
++        nowMs: Long = System.currentTimeMillis(),
++    ) {
++        val prev = healthByHost[host]
++        val failures = (prev?.consecutiveFailures ?: 0) + 1
++        val multiplier = 1L shl (failures - 1).coerceAtMost(3)
++        val cooldown = (BASE_COOLDOWN_MS * multiplier).coerceAtMost(MAX_COOLDOWN_MS)
++        healthByHost[host] = EndpointHealth(
++            host = host,
++            consecutiveFailures = failures,
++            cooldownUntilMs = nowMs + cooldown,
++            lastLatencyMs = prev?.lastLatencyMs ?: 0L,
++            sessionGrantsSupported = prev?.sessionGrantsSupported ?: true,
++            serverVersion = prev?.serverVersion.orEmpty(),
++            lastSuccessAtMs = prev?.lastSuccessAtMs ?: 0L,
++        )
++    }
++
++    /**
++     * Executes an operation across ordered candidate hosts with automatic failover on transport or 5xx errors.
++     * Client/authentication/protocol HTTP errors (4xx) are never silently retried across hosts.
++     */
++    internal fun <T> executeWithFailover(
++        candidates: List<String>,
++        preferred: String = "",
++        nowMs: () -> Long = System::currentTimeMillis,
++        operation: (String) -> T,
++    ): ExecutionResult<T> {
++        val ordered = orderCandidates(candidates, preferred, nowMs())
++        if (ordered.isEmpty()) throw IOException("No valid relay servers configured")
++        val primary = RelayLogin.resolveServer(preferred).ifBlank { ordered.first() }
++        var lastError: Exception? = null
++        for (host in ordered) {
++            val t0 = nowMs()
++            try {
++                val result = operation(host)
++                val latency = (nowMs() - t0).coerceAtLeast(1L)
++                val reason = if (host != primary) "respaldo tras fallo en $primary" else "recuperación de servidor principal"
++                recordSuccess(host, primary, latency, reason, nowMs())
++                return ExecutionResult(host, result, switched = host != primary)
++            } catch (error: LoginException) {
++                if (error.status in 400..499) {
++                    // Auth, validation, or protocol incompatibility (e.g. 404 legacy server) must fail closed.
++                    throw error
++                }
++                recordFailure(host, nowMs())
++                lastError = error
++            } catch (error: IOException) {
++                recordFailure(host, nowMs())
++                lastError = error
++            }
++        }
++        throw lastError ?: IOException("All relay endpoints failed")
++    }
++
 +    fun probeHost(host: String, timeoutMs: Int = 4_000): ProbeResult {
 +        if (!RelayLogin.validServer(host)) return ProbeResult(host, false, 0, 0L)
 +        val port = if (RelayLogin.usesWebSocket(host)) 443 else 8443
 +        val t0 = SystemClock.elapsedRealtime()
++
++        // Prefer lightweight GET /jremote/health when supported by the relay.
++        try {
++            val healthConn = URL("https://$host:$port/jremote/health").openConnection() as HttpsURLConnection
++            healthConn.requestMethod = "GET"
++            healthConn.instanceFollowRedirects = false
++            healthConn.connectTimeout = timeoutMs
++            healthConn.readTimeout = timeoutMs
++            val code = healthConn.responseCode
++            val body = if (code == 200) {
++                runCatching { healthConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrDefault("")
++            } else {
++                ""
++            }
++            healthConn.disconnect()
++            if (code == 200 && body.isNotBlank()) {
++                val json = runCatching { JSONObject(body) }.getOrNull()
++                if (json?.optBoolean("ok", false) == true) {
++                    val latency = SystemClock.elapsedRealtime() - t0
++                    val grants = json.optBoolean("sessionGrants", false)
++                    val version = json.optString("version", "")
++                    healthByHost[host] = EndpointHealth(
++                        host = host,
++                        consecutiveFailures = 0,
++                        cooldownUntilMs = 0L,
++                        lastLatencyMs = latency,
++                        sessionGrantsSupported = grants,
++                        serverVersion = version,
++                        lastSuccessAtMs = System.currentTimeMillis(),
++                    )
++                    return ProbeResult(host, true, code, latency, grants, version)
++                }
++            }
++        } catch (_: Exception) {
++            // Fall through to POST /jremote/devices probe for older relays or transient issues.
++        }
++
 +        return try {
 +            val conn = URL("https://$host:$port/jremote/devices").openConnection() as HttpsURLConnection
 +            conn.requestMethod = "POST"
@@ -6188,14 +6951,27 @@ index 0000000..4a99d6c
 +            conn.outputStream.use { it.write("{}".toByteArray()) }
 +            val code = conn.responseCode
 +            conn.disconnect()
-+            ProbeResult(host, code in setOf(200, 400, 401, 403), code, SystemClock.elapsedRealtime() - t0)
++            val reachable = code in setOf(200, 400, 401, 403)
++            val latency = SystemClock.elapsedRealtime() - t0
++            if (reachable) {
++                healthByHost[host] = EndpointHealth(
++                    host = host,
++                    consecutiveFailures = 0,
++                    cooldownUntilMs = 0L,
++                    lastLatencyMs = latency,
++                    sessionGrantsSupported = false,
++                    lastSuccessAtMs = System.currentTimeMillis(),
++                )
++            }
++            ProbeResult(host, reachable, code, latency, sessionGrantsSupported = false)
 +        } catch (_: Exception) {
++            recordFailure(host)
 +            ProbeResult(host, false, 0, SystemClock.elapsedRealtime() - t0)
 +        }
 +    }
 +
 +    fun selectReachable(context: Context, preferred: String = ""): ProbeResult? {
-+        val candidates = candidateServers(context, preferred)
++        val candidates = orderCandidates(candidateServers(context, preferred), preferred)
 +        var firstFailure: ProbeResult? = null
 +        for (host in candidates) {
 +            val result = probeHost(host)
@@ -6203,6 +6979,41 @@ index 0000000..4a99d6c
 +            if (firstFailure == null) firstFailure = result
 +        }
 +        return firstFailure
++    }
++
++    /**
++     * Adapts an [AssistProfile] to a reachable failover host while preserving SSH host-key pinning,
++     * relay port, device tokens, and identity scope (zero duplicate device registration).
++     */
++    internal fun adaptProfileForHost(profile: AssistProfile, targetHost: String): AssistProfile? {
++        val resolved = RelayLogin.resolveServer(targetHost)
++        if (!RelayLogin.validServer(resolved)) return null
++        val adapted = if (RelayLogin.usesWebSocket(resolved)) {
++            if (profile.tunnelToken.isBlank()) return null
++            profile.copy(tunnelServer = resolved)
++        } else {
++            // Direct Tailnet endpoint uses the same SSH listener and host key without WSS wrapper.
++            profile.copy(host = resolved, tunnelServer = "")
++        }
++        return adapted.takeIf { it.isValid() }
++    }
++
++    fun selectFailoverProfile(context: Context, baseProfile: AssistProfile, preferredServer: String): Pair<String, AssistProfile>? {
++        val candidates = orderCandidates(candidateServers(context, preferredServer), preferredServer)
++        for (host in candidates) {
++            val adapted = adaptProfileForHost(baseProfile, host) ?: continue
++            val probe = probeHost(host)
++            if (probe.reachable) {
++                recordSuccess(
++                    host = host,
++                    preferred = preferredServer,
++                    latencyMs = probe.latencyMs,
++                    reason = if (host != preferredServer) "túnel conmutado a respaldo" else "túnel en servidor principal",
++                )
++                return host to adapted
++            }
++        }
++        return null
 +    }
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/ServiceRecoveryManager.kt b/app/src/main/java/com/scrcpy/remote/assist/ServiceRecoveryManager.kt
@@ -6378,10 +7189,10 @@ index 0000000..a79bc4a
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/TechnicalDiagnostics.kt b/app/src/main/java/com/scrcpy/remote/assist/TechnicalDiagnostics.kt
 new file mode 100644
-index 0000000..70f9df9
+index 0000000..113f25e
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/TechnicalDiagnostics.kt
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,209 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
@@ -6461,11 +7272,18 @@ index 0000000..70f9df9
 +            val t0 = SystemClock.elapsedRealtime()
 +            val netOk = DevicePresence.networkValidated(app)
 +            val probe = if (netOk) ServerFailover.selectReachable(app, server) else null
++            val failover = ServerFailover.snapshot.value
 +            val relayOk = probe?.reachable == true
++            val grantsLabel = when {
++                probe == null || !probe.reachable -> ""
++                probe.sessionGrantsSupported -> " · grants v2 OK"
++                else -> " · servidor requiere actualización de grants"
++            }
++            val failoverLabel = if (failover.usingFallback) " · respaldo activo (${failover.switchCount} conmutaciones)" else ""
 +            val relayDetail = when {
 +                !netOk -> "Android reporta que no hay salida a Internet."
 +                probe == null -> "Sin servidores válidos configurados."
-+                probe.reachable -> "Servidor ${probe.host} accesible por HTTPS (HTTP ${probe.httpCode}, ${probe.latencyMs} ms)"
++                probe.reachable -> "Servidor ${probe.host} accesible por HTTPS (HTTP ${probe.httpCode}, ${probe.latencyMs} ms$grantsLabel$failoverLabel)"
 +                else -> "Sin respuesta de ${probe.host} ni respaldos configurados."
 +            }
 +            checks += CheckItem(
@@ -6473,7 +7291,11 @@ index 0000000..70f9df9
 +                ok = netOk && relayOk,
 +                durationMs = SystemClock.elapsedRealtime() - t0,
 +                detail = relayDetail,
-+                recommendation = if (netOk && relayOk) "" else "Verifica Wi-Fi o datos móviles, o revisa los servidores de respaldo.",
++                recommendation = when {
++                    !netOk || !relayOk -> "Verifica Wi-Fi o datos móviles, o revisa los servidores de respaldo."
++                    !probe.sessionGrantsSupported -> "Actualiza el relay con update-relay.sh para habilitar grants de sesión seguros."
++                    else -> ""
++                },
 +            )
 +        }
 +
@@ -6559,11 +7381,21 @@ index 0000000..70f9df9
 +            val denied = audit.count { !it.allowed }
 +            val intervalSec = DevicePresence.adaptiveIntervalMs(app) / 1000L
 +            val controller = LocalAdbBridge.activeControllerName.value.ifBlank { "ninguno" }
++            val bridgeErr = LocalAdbBridge.lastErrorDescription()
++            val ok = !LocalAdbBridge.serverUpdateRequired
 +            checks += CheckItem(
 +                area = "Seguridad del puente ADB y consumo",
-+                ok = true,
++                ok = ok,
 +                durationMs = SystemClock.elapsedRealtime() - t0,
-+                detail = "Política estricta activa (shell genérica bloqueada) · permitidas=$allowed, bloqueadas=$denied · controlador=$controller · latido=${intervalSec}s",
++                detail = buildString {
++                    append("Política fail-closed + SHA-256 scrcpy activa · permitidas=$allowed, bloqueadas=$denied · controlador=$controller · latido=${intervalSec}s")
++                    if (bridgeErr.isNotBlank()) append(" · último aviso: $bridgeErr")
++                },
++                recommendation = if (LocalAdbBridge.serverUpdateRequired) {
++                    "Actualiza el servidor relay con update-relay.sh para habilitar /jremote/devices/session."
++                } else {
++                    ""
++                },
 +            )
 +        }
 +
@@ -6572,37 +7404,83 @@ index 0000000..70f9df9
 +}
 diff --git a/app/src/main/java/com/scrcpy/remote/assist/UpdateChecker.kt b/app/src/main/java/com/scrcpy/remote/assist/UpdateChecker.kt
 new file mode 100644
-index 0000000..52144b8
+index 0000000..511ef9e
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/assist/UpdateChecker.kt
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,540 @@
 +package com.scrcpy.remote.assist
 +
 +import android.content.Context
++import android.content.Intent
 +import android.content.pm.PackageManager
++import android.net.Uri
 +import android.os.Build
++import android.provider.Settings
++import androidx.core.content.FileProvider
 +import com.scrcpy.remote.BuildConfig
 +import java.io.File
++import java.io.FileOutputStream
 +import java.net.URL
++import java.security.KeyFactory
 +import java.security.MessageDigest
++import java.security.Signature
++import java.security.spec.X509EncodedKeySpec
++import java.util.Base64
 +import javax.net.ssl.HttpsURLConnection
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.withContext
-+import org.json.JSONObject
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.contentOrNull
++import kotlinx.serialization.json.intOrNull
++import kotlinx.serialization.json.jsonPrimitive
++import kotlinx.serialization.json.longOrNull
 +
 +/**
-+ * Secure update checker and APK signature verifier enforcing JolufaSoft Remote's permanent certificate.
++ * Secure update channel client and APK verifier for JolufaSoft Remote.
++ *
++ * Security invariants:
++ * - Queries JolufaSoft's official HTTPS metadata endpoint (`/jremote/updates/latest.json`).
++ * - Enforces HTTPS-only APK URLs, minimum Android SDK compatibility, anti-downgrade (`versionCode`),
++ *   optional manifest signature verification, exact APK SHA-256 verification, and permanent X.509
++ *   certificate pinning before allowing Android package installation.
++ * - Never auto-installs unverified packages; deletes any downloaded artifact that fails verification.
 + */
 +internal object UpdateChecker {
 +    const val PERMANENT_CERT_SHA256 = "2543ca33493683c767852a2bd82f5dd9a53a4950ec5eed2b4727da080faaefa4"
 +    const val EXPECTED_PACKAGE = "com.jolufasoft.remote"
-+    private const val RELEASE_CHECK_URL = "https://api.github.com/repos/joselofarias-byte/Nightzuku/releases/latest"
++    const val OFFICIAL_MANIFEST_URL = "https://remoto.jolufasoft.com/jremote/updates/latest.json"
++    const val UPDATES_CACHE_DIR = "updates"
++    private const val MAX_APK_BYTES = 250L * 1024L * 1024L
++    private val HEX_SHA256 = Regex("""^[0-9a-f]{64}$""")
++    private val SEMVER = Regex("""^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.]+)?$""")
++
++    data class UpdateManifest(
++        val version: String,
++        val versionCode: Long,
++        val minSdk: Int,
++        val sha256: String,
++        val apkUrl: String,
++        val certSha256: String,
++        val releaseNotes: String = "",
++        val publishedAt: String = "",
++        val signature: String = "",
++        val signatureAlg: String = "",
++    ) {
++        fun canonicalPayload(): String =
++            "$version|$versionCode|$minSdk|${sha256.lowercase()}|${certSha256.lowercase()}|$apkUrl"
++    }
 +
 +    data class UpdateCheckResult(
 +        val reachable: Boolean,
 +        val currentVersion: String,
++        val currentVersionCode: Long,
 +        val latestVersion: String,
++        val latestVersionCode: Long,
 +        val updateAvailable: Boolean,
++        val compatible: Boolean = true,
++        val downgradeBlocked: Boolean = false,
++        val manifest: UpdateManifest? = null,
 +        val detail: String,
 +    )
 +
@@ -6611,61 +7489,386 @@ index 0000000..52144b8
 +        val packageName: String,
 +        val versionName: String,
 +        val versionCode: Long,
++        val fileSha256: String,
 +        val certSha256: String,
 +        val reason: String,
 +    )
 +
-+    suspend fun checkOnline(manifestUrl: String = RELEASE_CHECK_URL): UpdateCheckResult = withContext(Dispatchers.IO) {
-+        val current = BuildConfig.VERSION_NAME
-+        try {
-+            val conn = URL(manifestUrl).openConnection() as HttpsURLConnection
-+            conn.requestMethod = "GET"
-+            conn.instanceFollowRedirects = false
-+            conn.connectTimeout = 6_000
-+            conn.readTimeout = 6_000
-+            conn.setRequestProperty("Accept", "application/vnd.github+json")
-+            conn.setRequestProperty("User-Agent", "JolufaSoft-Remote/$current")
-+            val code = conn.responseCode
-+            val body = runCatching { conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrDefault("")
-+            conn.disconnect()
-+            if (code != 200 || body.isBlank()) {
-+                return@withContext UpdateCheckResult(
-+                    reachable = false,
-+                    currentVersion = current,
-+                    latestVersion = "",
++    data class DownloadVerificationResult(
++        val ok: Boolean,
++        val apkFile: File? = null,
++        val verification: ApkVerification? = null,
++        val detail: String,
++    )
++
++    internal fun parseManifest(
++        body: String,
++        currentVersion: String = BuildConfig.VERSION_NAME,
++        currentVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
++        deviceSdk: Int = Build.VERSION.SDK_INT,
++        pinnedManifestPublicKeySpkiBase64: String? = null,
++    ): UpdateCheckResult {
++        val json = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
++            ?: return UpdateCheckResult(
++                reachable = false,
++                currentVersion = currentVersion,
++                currentVersionCode = currentVersionCode,
++                latestVersion = "",
++                latestVersionCode = 0L,
++                updateAvailable = false,
++                detail = "Los metadatos de actualización no tienen un formato JSON válido.",
++            )
++
++        val version = json["version"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
++        val versionCode = json["versionCode"]?.jsonPrimitive?.longOrNull ?: 0L
++        val minSdk = json["minSdk"]?.jsonPrimitive?.intOrNull ?: 26
++        val sha256 = json["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
++        val apkUrl = json["apkUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
++        val certSha256 = json["certSha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
++        val releaseNotes = json["releaseNotes"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
++        val publishedAt = json["publishedAt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
++        val signature = json["signature"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
++        val signatureAlg = json["signatureAlg"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
++
++        if (!SEMVER.matches(version) || versionCode <= 0L || !HEX_SHA256.matches(sha256)) {
++            return UpdateCheckResult(
++                reachable = true,
++                currentVersion = currentVersion,
++                currentVersionCode = currentVersionCode,
++                latestVersion = version,
++                latestVersionCode = versionCode,
++                updateAvailable = false,
++                detail = "El canal de actualizaciones devolvió metadatos incompletos o inválidos.",
++            )
++        }
++        if (!isSafeHttpsUrl(apkUrl)) {
++            return UpdateCheckResult(
++                reachable = true,
++                currentVersion = currentVersion,
++                currentVersionCode = currentVersionCode,
++                latestVersion = version,
++                latestVersionCode = versionCode,
++                updateAvailable = false,
++                detail = "La URL de descarga fue rechazada porque no utiliza HTTPS seguro.",
++            )
++        }
++        if (!certSha256.equals(PERMANENT_CERT_SHA256, ignoreCase = true)) {
++            return UpdateCheckResult(
++                reachable = true,
++                currentVersion = currentVersion,
++                currentVersionCode = currentVersionCode,
++                latestVersion = version,
++                latestVersionCode = versionCode,
++                updateAvailable = false,
++                detail = "Actualización bloqueada: la huella del certificado anunciado no coincide con la clave permanente de JolufaSoft Remote.",
++            )
++        }
++
++        val manifest = UpdateManifest(
++            version = version,
++            versionCode = versionCode,
++            minSdk = minSdk,
++            sha256 = sha256,
++            apkUrl = apkUrl,
++            certSha256 = certSha256,
++            releaseNotes = releaseNotes,
++            publishedAt = publishedAt,
++            signature = signature,
++            signatureAlg = signatureAlg,
++        )
++
++        if (!pinnedManifestPublicKeySpkiBase64.isNullOrBlank()) {
++            if (signature.isBlank() || !verifyManifestSignature(manifest, pinnedManifestPublicKeySpkiBase64)) {
++                return UpdateCheckResult(
++                    reachable = true,
++                    currentVersion = currentVersion,
++                    currentVersionCode = currentVersionCode,
++                    latestVersion = version,
++                    latestVersionCode = versionCode,
 +                    updateAvailable = false,
-+                    detail = "No se pudo consultar el canal de actualizaciones (HTTP $code).",
++                    detail = "Actualización bloqueada: la firma criptográfica del manifiesto no es válida.",
 +                )
 +            }
-+            val json = JSONObject(body)
-+            val tag = json.optString("tag_name").trim()
-+            val remoteVersion = extractSemver(tag)
-+            val newer = remoteVersion.isNotBlank() && compareVersions(remoteVersion, current) > 0
-+            UpdateCheckResult(
++        }
++
++        if (versionCode < currentVersionCode) {
++            return UpdateCheckResult(
 +                reachable = true,
-+                currentVersion = current,
-+                latestVersion = remoteVersion.ifBlank { tag },
-+                updateAvailable = newer,
-+                detail = when {
-+                    newer -> "Hay una versión más reciente disponible ($remoteVersion). Verifica siempre la firma permanente antes de instalar."
-+                    else -> "Tienes instalada la versión $current. No se detectó una versión oficial más reciente."
-+                },
++                currentVersion = currentVersion,
++                currentVersionCode = currentVersionCode,
++                latestVersion = version,
++                latestVersionCode = versionCode,
++                updateAvailable = false,
++                downgradeBlocked = true,
++                manifest = manifest,
++                detail = "Se bloqueó una versión inferior ($version, código $versionCode) para proteger contra downgrade.",
++            )
++        }
++        if (versionCode == currentVersionCode) {
++            return UpdateCheckResult(
++                reachable = true,
++                currentVersion = currentVersion,
++                currentVersionCode = currentVersionCode,
++                latestVersion = version,
++                latestVersionCode = versionCode,
++                updateAvailable = false,
++                manifest = manifest,
++                detail = "Tienes instalada la última versión oficial ($currentVersion).",
++            )
++        }
++        if (deviceSdk < minSdk) {
++            return UpdateCheckResult(
++                reachable = true,
++                currentVersion = currentVersion,
++                currentVersionCode = currentVersionCode,
++                latestVersion = version,
++                latestVersionCode = versionCode,
++                updateAvailable = false,
++                compatible = false,
++                manifest = manifest,
++                detail = "La versión $version requiere Android API $minSdk (este equipo tiene API $deviceSdk).",
++            )
++        }
++
++        val notesSuffix = if (releaseNotes.isNotBlank()) "\n\nNovedades: $releaseNotes" else ""
++        return UpdateCheckResult(
++            reachable = true,
++            currentVersion = currentVersion,
++            currentVersionCode = currentVersionCode,
++            latestVersion = version,
++            latestVersionCode = versionCode,
++            updateAvailable = true,
++            compatible = true,
++            manifest = manifest,
++            detail = "Hay una actualización verificable disponible: $version (código $versionCode).$notesSuffix\n\nSe verificará SHA-256 y la firma permanente antes de ofrecer la instalación.",
++        )
++    }
++
++    internal fun verifyManifestSignature(manifest: UpdateManifest, spkiPublicKeyBase64: String): Boolean = try {
++        val keyBytes = Base64.getDecoder().decode(spkiPublicKeyBase64)
++        val sigBytes = Base64.getDecoder().decode(manifest.signature)
++        val alg = manifest.signatureAlg.ifBlank { "SHA256withECDSA" }
++        val keyAlg = when {
++            alg.contains("ECDSA", ignoreCase = true) -> "EC"
++            alg.contains("RSA", ignoreCase = true) -> "RSA"
++            alg.contains("Ed25519", ignoreCase = true) -> "Ed25519"
++            else -> return false
++        }
++        val pubKey = KeyFactory.getInstance(keyAlg).generatePublic(X509EncodedKeySpec(keyBytes))
++        val verifier = Signature.getInstance(alg)
++        verifier.initVerify(pubKey)
++        verifier.update(manifest.canonicalPayload().toByteArray(Charsets.UTF_8))
++        verifier.verify(sigBytes)
++    } catch (_: Exception) {
++        false
++    }
++
++    internal fun isSafeHttpsUrl(raw: String): Boolean = try {
++        val url = URL(raw)
++        url.protocol.equals("https", ignoreCase = true) &&
++            !url.host.isNullOrBlank() &&
++            RelayLogin.validServer(url.host.lowercase()) &&
++            url.userInfo == null
++    } catch (_: Exception) {
++        false
++    }
++
++    suspend fun checkOnline(
++        context: Context? = null,
++        manifestUrl: String = OFFICIAL_MANIFEST_URL,
++    ): UpdateCheckResult = withContext(Dispatchers.IO) {
++        val current = BuildConfig.VERSION_NAME
++        val currentCode = BuildConfig.VERSION_CODE.toLong()
++        val urls = buildList {
++            if (isSafeHttpsUrl(manifestUrl)) add(manifestUrl)
++            if (context != null) {
++                for (host in ServerFailover.candidateServers(context)) {
++                    val port = if (RelayLogin.usesWebSocket(host)) 443 else 8443
++                    val candidate = if (port == 443) {
++                        "https://$host/jremote/updates/latest.json"
++                    } else {
++                        "https://$host:$port/jremote/updates/latest.json"
++                    }
++                    if (candidate !in this) add(candidate)
++                }
++            }
++        }
++        var lastError = "No se pudo conectar al canal de actualizaciones."
++        for (url in urls) {
++            try {
++                val conn = URL(url).openConnection() as HttpsURLConnection
++                conn.requestMethod = "GET"
++                conn.instanceFollowRedirects = false
++                conn.connectTimeout = 6_000
++                conn.readTimeout = 6_000
++                conn.setRequestProperty("Accept", "application/json")
++                conn.setRequestProperty("User-Agent", "JolufaSoft-Remote/$current")
++                val code = conn.responseCode
++                val body = runCatching {
++                    (if (code == 200) conn.inputStream else conn.errorStream)
++                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
++                }.getOrDefault("")
++                conn.disconnect()
++                when (code) {
++                    200 -> return@withContext parseManifest(body, current, currentCode, Build.VERSION.SDK_INT)
++                    404 -> {
++                        return@withContext UpdateCheckResult(
++                            reachable = true,
++                            currentVersion = current,
++                            currentVersionCode = currentCode,
++                            latestVersion = "",
++                            latestVersionCode = 0L,
++                            updateAvailable = false,
++                            detail = "El servidor respondió correctamente, pero todavía no hay un manifiesto oficial publicado en /jremote/updates/latest.json.",
++                        )
++                    }
++                    else -> lastError = "El canal de actualizaciones devolvió HTTP $code."
++                }
++            } catch (error: Exception) {
++                lastError = "No se pudo consultar actualizaciones (${error.javaClass.simpleName})."
++            }
++        }
++        UpdateCheckResult(
++            reachable = false,
++            currentVersion = current,
++            currentVersionCode = currentCode,
++            latestVersion = "",
++            latestVersionCode = 0L,
++            updateAvailable = false,
++            detail = lastError,
++        )
++    }
++
++    /**
++     * Downloads the APK referenced by [manifest], verifies its SHA-256 hash, package ID, anti-downgrade
++     * versionCode, and permanent X.509 signing certificate. Deletes the file on any failure.
++     */
++    suspend fun downloadAndVerify(
++        context: Context,
++        manifest: UpdateManifest,
++        currentVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
++    ): DownloadVerificationResult = withContext(Dispatchers.IO) {
++        if (!isSafeHttpsUrl(manifest.apkUrl)) {
++            return@withContext DownloadVerificationResult(false, detail = "URL de descarga rechazada (debe ser HTTPS válido).")
++        }
++        if (manifest.versionCode <= currentVersionCode) {
++            return@withContext DownloadVerificationResult(false, detail = "Descarga cancelada: protección contra downgrade.")
++        }
++        val updatesDir = File(context.cacheDir, UPDATES_CACHE_DIR).apply { mkdirs() }
++        val tempFile = File(updatesDir, "download-${manifest.versionCode}.tmp")
++        val finalFile = File(updatesDir, "JolufaSoft-Remote-${manifest.version}.apk")
++        tempFile.delete()
++        finalFile.delete()
++
++        try {
++            var currentUrl = manifest.apkUrl
++            var conn: HttpsURLConnection? = null
++            var redirects = 0
++            while (redirects <= 3) {
++                if (!isSafeHttpsUrl(currentUrl)) {
++                    return@withContext DownloadVerificationResult(false, detail = "Redirección insegura bloqueada.")
++                }
++                val candidate = URL(currentUrl).openConnection() as HttpsURLConnection
++                candidate.requestMethod = "GET"
++                candidate.instanceFollowRedirects = false
++                candidate.connectTimeout = 10_000
++                candidate.readTimeout = 30_000
++                candidate.setRequestProperty("User-Agent", "JolufaSoft-Remote/${BuildConfig.VERSION_NAME}")
++                val code = candidate.responseCode
++                if (code in setOf(301, 302, 303, 307, 308)) {
++                    val loc = candidate.getHeaderField("Location").orEmpty()
++                    candidate.disconnect()
++                    currentUrl = loc
++                    redirects++
++                    continue
++                }
++                if (code != 200) {
++                    candidate.disconnect()
++                    return@withContext DownloadVerificationResult(false, detail = "No se pudo descargar la actualización (HTTP $code).")
++                }
++                conn = candidate
++                break
++            }
++            val activeConn = conn ?: return@withContext DownloadVerificationResult(false, detail = "Demasiadas redirecciones al descargar la actualización.")
++            val digest = MessageDigest.getInstance("SHA-256")
++            var total = 0L
++            try {
++                activeConn.inputStream.use { input ->
++                    FileOutputStream(tempFile).use { output ->
++                        val buffer = ByteArray(16 * 1024)
++                        while (true) {
++                            val n = input.read(buffer)
++                            if (n < 0) break
++                            total += n
++                            if (total > MAX_APK_BYTES) {
++                                throw IllegalStateException("APK excede el tamaño máximo permitido.")
++                            }
++                            digest.update(buffer, 0, n)
++                            output.write(buffer, 0, n)
++                        }
++                    }
++                }
++            } finally {
++                activeConn.disconnect()
++            }
++
++            val actualSha = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
++            if (!MessageDigest.isEqual(actualSha.toByteArray(), manifest.sha256.lowercase().toByteArray())) {
++                tempFile.delete()
++                return@withContext DownloadVerificationResult(
++                    ok = false,
++                    detail = "Actualización rechazada: el SHA-256 del paquete descargado no coincide con el manifiesto.",
++                )
++            }
++            if (!tempFile.renameTo(finalFile)) {
++                tempFile.copyTo(finalFile, overwrite = true)
++                tempFile.delete()
++            }
++            val verification = verifyLocalApk(
++                context = context,
++                apkFile = finalFile,
++                minVersionCode = currentVersionCode + 1,
++                expectedVersionCode = manifest.versionCode,
++                expectedSha256 = manifest.sha256,
++            )
++            if (!verification.valid) {
++                finalFile.delete()
++                return@withContext DownloadVerificationResult(
++                    ok = false,
++                    verification = verification,
++                    detail = "Actualización rechazada: ${verification.reason}",
++                )
++            }
++            DownloadVerificationResult(
++                ok = true,
++                apkFile = finalFile,
++                verification = verification,
++                detail = "Paquete ${verification.versionName} verificado (SHA-256 y certificado permanente válidos).",
 +            )
 +        } catch (error: Exception) {
-+            UpdateCheckResult(
-+                reachable = false,
-+                currentVersion = current,
-+                latestVersion = "",
-+                updateAvailable = false,
-+                detail = "No se pudo comprobar actualizaciones: ${error.javaClass.simpleName}.",
++            tempFile.delete()
++            finalFile.delete()
++            DownloadVerificationResult(
++                ok = false,
++                detail = "Error al descargar o verificar la actualización: ${error.message ?: error.javaClass.simpleName}.",
 +            )
 +        }
 +    }
 +
 +    @Suppress("DEPRECATION")
-+    fun verifyLocalApk(context: Context, apkFile: File): ApkVerification {
++    fun verifyLocalApk(
++        context: Context,
++        apkFile: File,
++        minVersionCode: Long = 1L,
++        expectedVersionCode: Long? = null,
++        expectedSha256: String? = null,
++    ): ApkVerification {
 +        if (!apkFile.isFile) {
-+            return ApkVerification(false, "", "", 0L, "", "Archivo APK inexistente.")
++            return ApkVerification(false, "", "", 0L, "", "", "Archivo APK inexistente.")
++        }
++        val fileSha = computeFileSha256(apkFile)
++        if (!expectedSha256.isNullOrBlank() && !fileSha.equals(expectedSha256, ignoreCase = true)) {
++            return ApkVerification(false, "", "", 0L, fileSha, "", "El SHA-256 del archivo APK no coincide.")
 +        }
 +        val pm = context.packageManager
 +        val flags = if (Build.VERSION.SDK_INT >= 28) {
@@ -6674,10 +7877,17 @@ index 0000000..52144b8
 +            PackageManager.GET_SIGNATURES
 +        }
 +        val info = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
-+            ?: return ApkVerification(false, "", "", 0L, "", "No se pudo leer el paquete APK.")
++            ?: return ApkVerification(false, "", "", 0L, fileSha, "", "No se pudo leer el paquete APK.")
 +        val pkg = info.packageName.orEmpty()
 +        if (pkg != EXPECTED_PACKAGE) {
-+            return ApkVerification(false, pkg, info.versionName.orEmpty(), 0L, "", "Paquete incompatible ($pkg).")
++            return ApkVerification(false, pkg, info.versionName.orEmpty(), 0L, fileSha, "", "Paquete incompatible ($pkg).")
++        }
++        val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
++        if (versionCode < minVersionCode) {
++            return ApkVerification(false, pkg, info.versionName.orEmpty(), versionCode, fileSha, "", "Versión rechazada por protección contra downgrade (código $versionCode).")
++        }
++        if (expectedVersionCode != null && versionCode != expectedVersionCode) {
++            return ApkVerification(false, pkg, info.versionName.orEmpty(), versionCode, fileSha, "", "El versionCode del APK ($versionCode) no coincide con el manifiesto ($expectedVersionCode).")
 +        }
 +        val signers = if (Build.VERSION.SDK_INT >= 28) {
 +            info.signingInfo?.apkContentsSigners?.map { it.toByteArray() }.orEmpty()
@@ -6685,15 +7895,41 @@ index 0000000..52144b8
 +            info.signatures?.map { it.toByteArray() }.orEmpty()
 +        }
 +        if (signers.size != 1) {
-+            return ApkVerification(false, pkg, info.versionName.orEmpty(), 0L, "", "El APK debe tener un único firmante.")
++            return ApkVerification(false, pkg, info.versionName.orEmpty(), versionCode, fileSha, "", "El APK debe tener un único firmante.")
 +        }
 +        val digest = MessageDigest.getInstance("SHA-256").digest(signers.first())
 +            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-+        val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
 +        if (!digest.equals(PERMANENT_CERT_SHA256, ignoreCase = true)) {
-+            return ApkVerification(false, pkg, info.versionName.orEmpty(), versionCode, digest, "La firma no coincide con el certificado permanente de JolufaSoft Remote.")
++            return ApkVerification(false, pkg, info.versionName.orEmpty(), versionCode, fileSha, digest, "La firma no coincide con el certificado permanente de JolufaSoft Remote.")
 +        }
-+        return ApkVerification(true, pkg, info.versionName.orEmpty(), versionCode, digest, "Firma permanente y paquete verificados.")
++        return ApkVerification(true, pkg, info.versionName.orEmpty(), versionCode, fileSha, digest, "Firma permanente, integridad SHA-256 y versión verificados.")
++    }
++
++    fun canRequestPackageInstalls(context: Context): Boolean =
++        Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
++
++    fun installPermissionIntent(context: Context): Intent =
++        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
++
++    fun createInstallIntent(context: Context, verifiedApk: File): Intent {
++        val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", verifiedApk)
++        return Intent(Intent.ACTION_VIEW).apply {
++            setDataAndType(uri, "application/vnd.android.package-archive")
++            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
++        }
++    }
++
++    internal fun computeFileSha256(file: File): String {
++        val digest = MessageDigest.getInstance("SHA-256")
++        file.inputStream().use { input ->
++            val buf = ByteArray(16 * 1024)
++            while (true) {
++                val n = input.read(buf)
++                if (n < 0) break
++                digest.update(buf, 0, n)
++            }
++        }
++        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 +    }
 +
 +    internal fun extractSemver(tag: String): String =
@@ -6726,10 +7962,10 @@ index 3fed1aa..ddca757 100644
  /**
   * Reads the app list the scrcpy server prints for `list_apps=true`.
 diff --git a/app/src/main/java/com/scrcpy/remote/scrcpy/ScrcpySession.kt b/app/src/main/java/com/scrcpy/remote/scrcpy/ScrcpySession.kt
-index 4f22c27..01ccdbf 100644
+index 4f22c27..ef4ca82 100644
 --- a/app/src/main/java/com/scrcpy/remote/scrcpy/ScrcpySession.kt
 +++ b/app/src/main/java/com/scrcpy/remote/scrcpy/ScrcpySession.kt
-@@ -86,9 +86,17 @@ class ScrcpySession private constructor(
+@@ -86,9 +86,20 @@ class ScrcpySession private constructor(
      @Throws(IOException::class)
      fun listApps(): List<DeviceApp> {
          deployServer(appContext, server, deployment = serverDeployment) { AdbStreamChannel(adb.openSync()) }
@@ -6737,10 +7973,13 @@ index 4f22c27..01ccdbf 100644
 -            adb.runShellCommand(listAppsCommand(server))
 -        )
 +        val launchable = DeviceAppListParser.parseServerOutput(adb.runShellCommand(listAppsCommand(server)))
-+        fun packageNames(filter: String): Set<String> = adb
-+            .runShellCommand("u=\$(am get-current-user) && pm list packages $filter --user \"\$u\"").lineSequence()
-+            .map(String::trim).filter { it.startsWith("package:") }
-+            .map { it.removePrefix("package:") }.filter(AppPackage::isPackageName).toSet()
++        fun packageNames(filter: String): Set<String> {
++            val flag = if (filter.isEmpty()) "" else "$filter "
++            return adb
++                .runShellCommand("u=\$(am get-current-user) && pm list packages ${flag}--user \"\$u\"").lineSequence()
++                .map(String::trim).filter { it.startsWith("package:") }
++                .map { it.removePrefix("package:") }.filter(AppPackage::isPackageName).toSet()
++        }
 +        val packages = packageNames("")
 +        val system = packageNames("-s")
 +        val disabled = packageNames("-d")
@@ -8133,10 +9372,10 @@ index b07e364..6f038ae 100644
                  showApps = false
 diff --git a/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
 new file mode 100644
-index 0000000..aefcef9
+index 0000000..6bf3ca0
 --- /dev/null
 +++ b/app/src/main/java/com/scrcpy/remote/ui/RemoteAssistActivity.kt
-@@ -0,0 +1,2446 @@
+@@ -0,0 +1,2547 @@
 +package com.scrcpy.remote.ui
 +
 +import android.Manifest
@@ -8751,8 +9990,9 @@ index 0000000..aefcef9
 +        val edit = login.edit().putString("lastServer", host).putString("deviceName", name)
 +            .putBoolean("rememberSession", remember)
 +            .remove("server.DEVICE").remove("server.OPERATOR").remove("token").remove("admin").remove("operatorIdentity")
-+            .remove("username.DEVICE").remove("username.OPERATOR").remove("operatorScope")
++            .remove("username.DEVICE").remove("username.OPERATOR").remove("operatorScope").remove("deviceId")
 +            .putBoolean("singleSession", true)
++        deviceGrant?.optString("deviceId")?.takeIf(String::isNotBlank)?.let { edit.putString("deviceId", it) }
 +        rememberServer(edit, host)
 +        if (remember) {
 +            RelaySession.temporary = null
@@ -8988,7 +10228,9 @@ index 0000000..aefcef9
 +                val host = server(AssistRole.DEVICE)
 +                val profile = preferences.profile(AssistRole.DEVICE)
 +                val capability = profile.presenceToken.ifBlank { profile.tunnelToken }
-+                withContext(Dispatchers.IO) { RelayLogin.request(host, "devices/inventory", JSONObject(), capability) }
++                withContext(Dispatchers.IO) {
++                    RelayLogin.requestWithFailover(applicationContext, host, "devices/inventory", JSONObject(), capability).body
++                }
 +            }
 +            showDevices(response)
 +        } catch (error: LoginException) {
@@ -9002,23 +10244,47 @@ index 0000000..aefcef9
 +        }
 +    }
 +
++    private fun favoriteDevices(): Set<String> =
++        login.getStringSet("favoriteDevices", emptySet()).orEmpty()
++
++    private fun toggleFavoriteDevice(id: String) {
++        val updated = favoriteDevices().toMutableSet()
++        if (!updated.add(id)) updated.remove(id)
++        login.edit().putStringSet("favoriteDevices", updated).apply()
++        refreshDevices()
++    }
++
 +    private fun showDevices(response: JSONObject) {
-+        val rows = response.optJSONArray("items") ?: response.optJSONArray("devices") ?: org.json.JSONArray()
++        val rawRows = response.optJSONArray("items") ?: response.optJSONArray("devices") ?: org.json.JSONArray()
 +        val legacy = !response.has("items")
 +        hasInventory = true
 +        inventoryRows.removeAllViews()
-+        inventoryState.visibility = if (rows.length() == 0 || legacy) View.VISIBLE else View.GONE
++        val favorites = favoriteDevices()
++        val rows = (0 until rawRows.length())
++            .mapNotNull { rawRows.optJSONObject(it) }
++            .filter { it.optString("id").isNotBlank() }
++            .sortedWith(
++                compareBy<JSONObject>(
++                    { !it.optBoolean("thisDevice") },
++                    { it.optString("id") !in favorites },
++                    { it.optString("name").lowercase(Locale.ROOT) },
++                ),
++            )
++        inventoryState.visibility = if (rows.isEmpty() || legacy) View.VISIBLE else View.GONE
 +        inventoryState.setText(if (legacy) R.string.assist_inventory_needs_update else R.string.assist_no_devices)
-+        for (index in 0 until rows.length()) {
-+            val row = rows.optJSONObject(index) ?: continue
-+            val id = row.optString("id").takeIf(String::isNotBlank) ?: continue
++        for (row in rows) {
++            val id = row.optString("id")
 +            val name = row.optString("name")
 +            val own = row.optBoolean("thisDevice")
++            val isFavorite = id in favorites
 +            val receiver = row.optBoolean("canReceive", legacy)
 +            val controller = row.optBoolean("canControl")
 +            val protectedUi = row.optBoolean("protected", false)
++            val rawStatus = row.optString("status")
 +            val card = inventoryRows.card()
-+            val nameView = label(R.string.assist_inventory, 18f, bold = true).apply { text = name }
++            val nameView = label(R.string.assist_inventory, 18f, bold = true).apply {
++                text = if (isFavorite && !own) "★ $name" else name
++            }
 +            card.addView(nameView)
 +            card.addView(label(when {
 +                own -> R.string.assist_this_device
@@ -9026,7 +10292,7 @@ index 0000000..aefcef9
 +                controller -> R.string.assist_inventory_controller
 +                else -> R.string.assist_device
 +            }, 13f, tone = R.color.assist_muted).apply { setPadding(0, dp(3), 0, 0) })
-+            val statusTextRes = when (row.optString("status")) {
++            val statusTextRes = when (rawStatus) {
 +                "ready" -> R.string.assist_available
 +                "session" -> R.string.assist_presence_session
 +                "connecting" -> R.string.assist_connecting
@@ -9040,14 +10306,15 @@ index 0000000..aefcef9
 +                "error" -> R.string.assist_presence_error
 +                else -> R.string.assist_presence_unknown
 +            }
++            val statusText = getString(statusTextRes)
 +            val statusLine = buildString {
-+                append(getString(statusTextRes))
++                append(statusText)
 +                if (protectedUi) {
 +                    append(" · ")
 +                    append(getString(R.string.assist_ui_protected))
 +                }
 +            }
-+            card.addView(label(statusTextRes, 14f, bold = row.optString("status") in setOf("ready", "session")).apply {
++            card.addView(label(statusTextRes, 14f, bold = rawStatus in setOf("ready", "session")).apply {
 +                text = statusLine
 +                setPadding(0, dp(4), 0, 0)
 +            })
@@ -9062,14 +10329,32 @@ index 0000000..aefcef9
 +                })
 +            }
 +            if (!own && receiver && enrolled(AssistRole.OPERATOR)) {
-+                card.button(R.string.assist_connect_device, primary = true) {
-+                    if (row.optBoolean("accessPassword")) showConnectionPassword(id) else connect(id)
++                val readyForAssist = rawStatus in setOf("ready", "session")
++                card.button(R.string.assist_connect_device, primary = readyForAssist) {
++                    val launch = {
++                        if (row.optBoolean("accessPassword")) showConnectionPassword(id) else connect(id)
++                    }
++                    if (readyForAssist || legacy) {
++                        launch()
++                    } else {
++                        AlertDialog.Builder(this)
++                            .setTitle(R.string.assist_device_not_ready_title)
++                            .setMessage(getString(R.string.assist_device_not_ready_body, name, statusText))
++                            .setNegativeButton(android.R.string.cancel, null)
++                            .setPositiveButton(R.string.assist_connect_anyway) { _, _ -> launch() }
++                            .show()
++                    }
 +                }
 +            }
 +            if (enrolled(AssistRole.OPERATOR) && !row.optBoolean("paired", false)) {
 +                val actionsRow = LinearLayout(this).apply {
 +                    orientation = LinearLayout.HORIZONTAL
 +                    gravity = Gravity.END
++                }
++                if (!own) {
++                    actionsRow.button(if (isFavorite) R.string.assist_favorite_remove else R.string.assist_favorite_add, inline = true) {
++                        toggleFavoriteDevice(id)
++                    }
 +                }
 +                actionsRow.button(R.string.assist_rename, inline = true) {
 +                    editName(name) { updated ->
@@ -9200,12 +10485,15 @@ index 0000000..aefcef9
 +        val auth = token()
 +        runNetwork {
 +            var pending: Session? = null
++            var effectiveHost = host
 +            try {
 +                val port = withContext(Dispatchers.IO) {
 +                    val request = JSONObject().put("id", id).put("websocket", RelayLogin.usesWebSocket(host))
 +                    if (password.isNotEmpty()) request.put("password", password)
 +                    val response = try {
-+                        RelayLogin.request(host, "connect", request, auth)
++                        val failoverResult = RelayLogin.requestWithFailover(applicationContext, host, "connect", request, auth)
++                        effectiveHost = failoverResult.host
++                        failoverResult.body
 +                    } catch (error: LoginException) {
 +                        if (error.status == 403 && password.isNotEmpty()) {
 +                            withContext(Dispatchers.Main) { message(R.string.assist_pair_password_invalid) }
@@ -9213,7 +10501,7 @@ index 0000000..aefcef9
 +                        }
 +                        throw error
 +                    }
-+                    val profile: AssistProfile = RelayLogin.profile(response, host, account(AssistRole.OPERATOR), auth)
++                    val profile: AssistProfile = RelayLogin.profile(response, effectiveHost, account(AssistRole.OPERATOR), auth)
 +                        .copy(identityRole = RelaySession.temporary?.operatorIdentity ?: login.getString("operatorIdentity", null)?.let(AssistRole::valueOf),
 +                            identityScope = RelaySession.temporary?.identityScope ?: login.getString("operatorScope", "").orEmpty())
 +                    val session = AssistSsh.session(applicationContext, AssistRole.OPERATOR, profile)
@@ -9222,7 +10510,15 @@ index 0000000..aefcef9
 +                    session.setPortForwardingL(LOOPBACK, 0, LOOPBACK, profile.relayPort)
 +                }
 +                if (port == null) return@runNetwork
-+                OperatorTunnel.open(port, checkNotNull(pending))
++                val disconnectHost = effectiveHost
++                val app = applicationContext
++                OperatorTunnel.open(port, checkNotNull(pending)) {
++                    Thread({
++                        runCatching {
++                            RelayLogin.requestWithFailover(app, disconnectHost, "disconnect", JSONObject(), auth, 4_000)
++                        }
++                    }, "jremote-disconnect").apply { isDaemon = true }.start()
++                }
 +                pending = null
 +                startActivity(MirrorActivity.newIntent(this@RemoteAssistActivity, LOOPBACK, port))
 +            } finally {
@@ -9429,7 +10725,9 @@ index 0000000..aefcef9
 +    private suspend fun accountRequest(path: String, data: JSONObject): JSONObject {
 +        val host = server(AssistRole.OPERATOR)
 +        val auth = token()
-+        return withContext(Dispatchers.IO) { RelayLogin.request(host, path, data, auth) }
++        return withContext(Dispatchers.IO) {
++            RelayLogin.requestWithFailover(applicationContext, host, path, data, auth).body
++        }
 +    }
 +
 +    private fun dialogFields() = LinearLayout(this).apply {
@@ -9760,7 +11058,9 @@ index 0000000..aefcef9
 +        val host = server(AssistRole.DEVICE)
 +        val profile = preferences.profile(AssistRole.DEVICE)
 +        val capability = profile.presenceToken.ifBlank { profile.tunnelToken }
-+        return withContext(Dispatchers.IO) { RelayLogin.request(host, path, request, capability) }
++        return withContext(Dispatchers.IO) {
++            RelayLogin.requestWithFailover(applicationContext, host, path, request, capability).body
++        }
 +    }
 +
 +    private fun createPairing(permanent: Boolean, password: String = "") {
@@ -10221,12 +11521,52 @@ index 0000000..aefcef9
 +            .setCancelable(false)
 +            .show()
 +        lifecycleScope.launch {
-+            val result = UpdateChecker.checkOnline()
++            val result = UpdateChecker.checkOnline(this@RemoteAssistActivity)
 +            loading.dismiss()
-+            AlertDialog.Builder(this@RemoteAssistActivity)
++            val dialog = AlertDialog.Builder(this@RemoteAssistActivity)
 +                .setTitle(R.string.assist_check_updates)
 +                .setMessage(result.detail)
-+                .setPositiveButton(R.string.close, null)
++                .setNegativeButton(R.string.close, null)
++            val manifest = result.manifest
++            if (result.updateAvailable && result.compatible && manifest != null) {
++                dialog.setPositiveButton(R.string.assist_update_download_verify) { _, _ ->
++                    downloadAndInstallVerifiedUpdate(manifest)
++                }
++            }
++            dialog.show()
++        }
++    }
++
++    private fun downloadAndInstallVerifiedUpdate(manifest: UpdateChecker.UpdateManifest) {
++        val progress = AlertDialog.Builder(this)
++            .setTitle(R.string.assist_check_updates)
++            .setMessage(R.string.assist_update_downloading)
++            .setCancelable(false)
++            .show()
++        lifecycleScope.launch {
++            val outcome = UpdateChecker.downloadAndVerify(this@RemoteAssistActivity, manifest)
++            progress.dismiss()
++            val apk = outcome.apkFile
++            if (!outcome.ok || apk == null) {
++                AlertDialog.Builder(this@RemoteAssistActivity)
++                    .setTitle(R.string.assist_check_updates)
++                    .setMessage(outcome.detail)
++                    .setPositiveButton(R.string.close, null)
++                    .show()
++                return@launch
++            }
++            AlertDialog.Builder(this@RemoteAssistActivity)
++                .setTitle(R.string.assist_check_updates)
++                .setMessage(outcome.detail)
++                .setNegativeButton(R.string.close, null)
++                .setPositiveButton(R.string.assist_update_install_now) { _, _ ->
++                    if (!UpdateChecker.canRequestPackageInstalls(this@RemoteAssistActivity)) {
++                        Toast.makeText(this@RemoteAssistActivity, R.string.assist_update_install_permission, Toast.LENGTH_LONG).show()
++                        startActivity(UpdateChecker.installPermissionIntent(this@RemoteAssistActivity))
++                    } else {
++                        startActivity(UpdateChecker.createInstallIntent(this@RemoteAssistActivity, apk))
++                    }
++                }
 +                .show()
 +        }
 +    }
@@ -10775,10 +12115,10 @@ index 0000000..6a3d935
 +</resources>
 diff --git a/app/src/main/res/values/assistance.xml b/app/src/main/res/values/assistance.xml
 new file mode 100644
-index 0000000..5861ad0
+index 0000000..5ee5e7b
 --- /dev/null
 +++ b/app/src/main/res/values/assistance.xml
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,479 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<resources>
 +    <string name="assist_operator">Dar asistencia</string>
@@ -11247,6 +12587,16 @@ index 0000000..5861ad0
 +    <string name="assist_pair_unavailable">El código no está disponible. Volveremos a intentar.</string>
 +    <string name="assist_pair_connect">Conectar por código</string>
 +    <string name="assist_pair_advanced">Vínculos permanentes y revocación</string>
++    <string name="assist_favorite_add">☆ Favorito</string>
++    <string name="assist_favorite_remove">★ Favorito</string>
++    <string name="assist_device_not_ready_title">Equipo no preparado todavía</string>
++    <string name="assist_device_not_ready_body">%1$s informa actualmente: %2$s.\n\n¿Deseas intentar conectar de todos modos?</string>
++    <string name="assist_connect_anyway">Intentar conectar</string>
++    <string name="assist_update_download_verify">Descargar y verificar</string>
++    <string name="assist_update_downloading">Descargando y verificando integridad SHA-256 y certificado permanente…</string>
++    <string name="assist_update_install_now">Instalar ahora</string>
++    <string name="assist_update_install_permission">Autorizá la instalación de actualizaciones verificadas para continuar.</string>
++    <string name="care_area_entered">Volvió a la zona autorizada</string>
 +</resources>
 diff --git a/app/src/main/res/values/camera_pip.xml b/app/src/main/res/values/camera_pip.xml
 index 2d421d4..d6b7476 100644
@@ -12274,6 +13624,16 @@ index 0000000..8b4c99b
 +<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
 +    <uses-policies />
 +</device-admin>
+diff --git a/app/src/main/res/xml/update_artefacts.xml b/app/src/main/res/xml/update_artefacts.xml
+new file mode 100644
+index 0000000..c9cc257
+--- /dev/null
++++ b/app/src/main/res/xml/update_artefacts.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<paths>
++    <cache-path name="updates" path="updates/" />
++</paths>
 diff --git a/app/src/test/java/com/scrcpy/remote/DeadlineCallTest.kt b/app/src/test/java/com/scrcpy/remote/DeadlineCallTest.kt
 index b35a6bf..974af01 100644
 --- a/app/src/test/java/com/scrcpy/remote/DeadlineCallTest.kt
@@ -12313,18 +13673,22 @@ index b35a6bf..974af01 100644
              caller.interrupt()
 diff --git a/app/src/test/java/com/scrcpy/remote/assist/AssistBridgePolicyTest.kt b/app/src/test/java/com/scrcpy/remote/assist/AssistBridgePolicyTest.kt
 new file mode 100644
-index 0000000..90bd68b
+index 0000000..fd88113
 --- /dev/null
 +++ b/app/src/test/java/com/scrcpy/remote/assist/AssistBridgePolicyTest.kt
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,173 @@
 +package com.scrcpy.remote.assist
 +
 +import com.scrcpy.remote.scrcpy.DeviceApp
++import com.scrcpy.remote.scrcpy.ScrcpyOptions
++import com.scrcpy.remote.scrcpy.ScrcpyServerVersion
++import com.scrcpy.remote.scrcpy.ScrcpySession
 +import com.scrcpy.remote.session.ApkInstall
 +import com.scrcpy.remote.session.DeviceAppAction
 +import com.scrcpy.remote.session.DeviceAppActions
 +import com.scrcpy.remote.session.DeviceAppPages
 +import com.scrcpy.remote.session.DeviceSpecs
++import org.junit.Assert.assertEquals
 +import org.junit.Assert.assertFalse
 +import org.junit.Assert.assertTrue
 +import org.junit.Before
@@ -12357,22 +13721,37 @@ index 0000000..90bd68b
 +    }
 +
 +    @Test
-+    fun allowsLegitimateScrcpyAndAuthorizedAppOperations() {
++    fun allowsLegitimateBundledScrcpyAndAuthorizedAppOperations() {
 +        val grant = fullGrant()
++        val bundled = ScrcpyServerVersion.DEFAULT
 +        assertTrue(AssistBridgePolicy.evaluate("sync:", grant).let { it.allowed && it.requiresSyncPathFilter })
 +        assertTrue(AssistBridgePolicy.evaluate("localabstract:scrcpy_0a1b2c3d", grant).allowed)
-+        assertTrue(
-+            AssistBridgePolicy.evaluate(
-+                "shell:CLASSPATH=/data/local/tmp/scrcpy-server-v5.0.1 app_process / com.genymobile.scrcpy.Server 5.0.1 scid=0a1b2c3d log_level=info video=true control=true",
-+                grant,
-+            ).allowed,
-+        )
++
++        // Real ScrcpyOptions command against the actual bundled server path (/data/local/tmp/scrcpy-server-5.0.1.jar)
++        val realLaunchCmd = ScrcpyOptions(scid = 0x0a1b2c3d).toShellCommand(bundled.remotePath)
++        val launchDecision = AssistBridgePolicy.evaluate("shell:$realLaunchCmd", grant)
++        assertTrue("Expected ALLOW for real scrcpy command: $realLaunchCmd", launchDecision.allowed)
++        assertEquals(bundled.remotePath, launchDecision.requiresServerIntegrityPath)
++        assertEquals(bundled.sha256, launchDecision.expectedServerSha256)
++
++        // Real scrcpy listing commands
++        assertTrue(AssistBridgePolicy.evaluate("shell:${ScrcpySession.listAppsCommand(bundled)}", grant).allowed)
++        assertTrue(AssistBridgePolicy.evaluate("shell:${ScrcpySession.listEncodersCommand(bundled)}", grant).allowed)
++        assertTrue(AssistBridgePolicy.evaluate("shell:${ScrcpySession.listDisplaysCommand(bundled)}", grant).allowed)
++        assertTrue(AssistBridgePolicy.evaluate("shell:${ScrcpySession.listCamerasCommand(bundled)}", grant).allowed)
++
++        // Standard safe screen queries and web input
 +        assertTrue(AssistBridgePolicy.evaluate("shell:getprop ro.build.version.sdk", grant).allowed)
 +        assertTrue(AssistBridgePolicy.evaluate("shell:dumpsys battery", grant).allowed)
 +        assertTrue(AssistBridgePolicy.evaluate("exec:screencap -p", grant).allowed)
 +        assertTrue(AssistBridgePolicy.evaluate("shell:input keyevent 4", grant).allowed)
 +        assertTrue(AssistBridgePolicy.evaluate("shell:input tap 540 1200", grant).allowed)
 +        assertTrue(AssistBridgePolicy.evaluate("shell:input swipe 100 200 300 400 320", grant).allowed)
++
++        // App management & inventory (both single-space and legacy double-space filter forms)
++        assertTrue(AssistBridgePolicy.evaluate("shell:u=\$(am get-current-user) && pm list packages --user \"\$u\"", grant).allowed)
++        assertTrue(AssistBridgePolicy.evaluate("shell:u=\$(am get-current-user) && pm list packages  --user \"\$u\"", grant).allowed)
++        assertTrue(AssistBridgePolicy.evaluate("shell:u=\$(am get-current-user) && pm list packages -s --user \"\$u\"", grant).allowed)
 +        assertTrue(AssistBridgePolicy.evaluate("shell:${DeviceSpecs.COMMAND}", grant).allowed)
 +        assertTrue(AssistBridgePolicy.evaluate("shell:cat /proc/meminfo", grant).allowed)
 +        assertTrue(AssistBridgePolicy.evaluate("shell:${ApkInstall.sweepCommand()}", grant).allowed)
@@ -12387,8 +13766,9 @@ index 0000000..90bd68b
 +    }
 +
 +    @Test
-+    fun blocksGenericShellInjectionAndPrivilegedServices() {
++    fun blocksGenericShellInjectionUnbundledServerAndPrivilegedServices() {
 +        val grant = fullGrant()
++        val bundled = ScrcpyServerVersion.DEFAULT
 +        val forbidden = listOf(
 +            "shell:",
 +            "shell:id",
@@ -12402,7 +13782,14 @@ index 0000000..90bd68b
 +            "shell:getprop ro.build.version.sdk && id",
 +            "shell:input tap 10 10 | id",
 +            "shell:input tap \$(id) 10",
-+            "shell:CLASSPATH=/data/local/tmp/scrcpy-server-v5.0.1 app_process / com.genymobile.scrcpy.Server 5.0.1 video=true; id",
++            // Unbundled/arbitrary server path or mismatched version MUST be blocked
++            "shell:CLASSPATH=/data/local/tmp/scrcpy-server-v5.0.1 app_process / com.genymobile.scrcpy.Server 5.0.1 video=true",
++            "shell:CLASSPATH=/data/local/tmp/evil.jar app_process / com.genymobile.scrcpy.Server ${bundled.version} video=true",
++            "shell:CLASSPATH=${bundled.remotePath} app_process / com.genymobile.scrcpy.Server 9.9.9 video=true",
++            // Unknown scrcpy option key or unmatched quote or injection
++            "shell:CLASSPATH=${bundled.remotePath} app_process / com.genymobile.scrcpy.Server ${bundled.version} evil_opt=1",
++            "shell:CLASSPATH=${bundled.remotePath} app_process / com.genymobile.scrcpy.Server ${bundled.version} video='true",
++            "shell:CLASSPATH=${bundled.remotePath} app_process / com.genymobile.scrcpy.Server ${bundled.version} video=true; id",
 +            "exec:id",
 +            "tcpip:5555",
 +            "root:",
@@ -12420,16 +13807,21 @@ index 0000000..90bd68b
 +    }
 +
 +    @Test
-+    fun enforcesScopeExpirationRevocationAndSyncPathAllowlist() {
++    fun enforcesScopeExpirationRevocationAndStrictSyncPathAllowlist() {
 +        val temp = screenOnlyGrant()
-+        // Screen-only helper can mirror, but CANNOT run app management commands.
++        val bundled = ScrcpyServerVersion.DEFAULT
 +        assertTrue(AssistBridgePolicy.evaluate("localabstract:scrcpy_abcdef01", temp).allowed)
 +        assertFalse(AssistBridgePolicy.evaluate("shell:cat /proc/meminfo", temp).allowed)
 +        assertFalse(AssistBridgePolicy.evaluate("shell:${ApkInstall.sweepCommand()}", temp).allowed)
 +
-+        // Sync path filtering
++        // Sync path filtering: bundled server allows STAT/SEND only (never RECV), validates mode suffix
 +        val full = fullGrant()
-+        assertTrue(AssistBridgePolicy.isSyncPathAllowed("SEND", "/data/local/tmp/scrcpy-server-v5.0.1,33188", temp))
++        assertTrue(AssistBridgePolicy.isSyncPathAllowed("STAT", bundled.remotePath, temp))
++        assertTrue(AssistBridgePolicy.isSyncPathAllowed("SEND", "${bundled.remotePath},33188", temp))
++        assertFalse(AssistBridgePolicy.isSyncPathAllowed("RECV", bundled.remotePath, full))
++        assertFalse(AssistBridgePolicy.isSyncPathAllowed("SEND", "${bundled.remotePath},badmode", full))
++        assertFalse(AssistBridgePolicy.isSyncPathAllowed("STAT", "${bundled.remotePath},33188", full))
++        assertFalse(AssistBridgePolicy.isSyncPathAllowed("SEND", "/data/local/tmp/scrcpy-server-v5.0.1,33188", full))
 +        assertFalse(AssistBridgePolicy.isSyncPathAllowed("RECV", "/data/misc/adb/adb_keys", full))
 +        assertFalse(AssistBridgePolicy.isSyncPathAllowed("SEND", "/data/local/tmp/evil.sh,33261", full))
 +        assertFalse(AssistBridgePolicy.isSyncPathAllowed("SEND", "/data/local/tmp/../misc/adb/adb_keys,33188", full))
@@ -12437,11 +13829,15 @@ index 0000000..90bd68b
 +        assertTrue(AssistBridgePolicy.isSyncPathAllowed("SEND", "/sdcard/Download/manual.pdf,33188", full))
 +        assertFalse(AssistBridgePolicy.isSyncPathAllowed("SEND", "/sdcard/Download/manual.pdf,33188", temp))
 +
-+        // Expired & revoked grants
++        // Expired, empty-scope, blank-identity, and revoked grants
 +        val expired = fullGrant(expiresInMs = -1_000L)
 +        assertFalse(AssistBridgePolicy.evaluate("localabstract:scrcpy_abcdef01", expired).allowed)
 +        val revoked = fullGrant().also { it.revoked = true }
 +        assertFalse(AssistBridgePolicy.evaluate("localabstract:scrcpy_abcdef01", revoked).allowed)
++        val emptyScope = fullGrant().copy(capabilities = emptySet())
++        assertFalse(AssistBridgePolicy.evaluate("localabstract:scrcpy_abcdef01", emptyScope).allowed)
++        val blankId = fullGrant().copy(sessionId = "")
++        assertFalse(AssistBridgePolicy.evaluate("localabstract:scrcpy_abcdef01", blankId).allowed)
 +        assertFalse(AssistBridgePolicy.evaluate("localabstract:scrcpy_abcdef01", null).allowed)
 +        assertTrue(AssistBridgePolicy.recentAudit().isNotEmpty())
 +    }
@@ -12449,11 +13845,8 @@ index 0000000..90bd68b
 +    @Test
 +    fun voluntaryStopOrConsentRevocationPreventsAutoReconnect() {
 +        assertTrue(AvailabilityService.evaluateAutoReconnect(enabled = true, consentAccepted = true, profileRemoteAllowed = true))
-+        // Voluntary stop (enabled = false) MUST block auto-reconnect even if consent remains
 +        assertFalse(AvailabilityService.evaluateAutoReconnect(enabled = false, consentAccepted = true, profileRemoteAllowed = true))
-+        // Revoked consent MUST block auto-reconnect even if enabled was true
 +        assertFalse(AvailabilityService.evaluateAutoReconnect(enabled = true, consentAccepted = false, profileRemoteAllowed = true))
-+        // Profile disabling remote assistance MUST block auto-reconnect
 +        assertFalse(AvailabilityService.evaluateAutoReconnect(enabled = true, consentAccepted = true, profileRemoteAllowed = false))
 +    }
 +}
@@ -12497,12 +13890,14 @@ index 0000000..139bc6f
 +}
 diff --git a/app/src/test/java/com/scrcpy/remote/assist/LocalAdbBridgeTest.kt b/app/src/test/java/com/scrcpy/remote/assist/LocalAdbBridgeTest.kt
 new file mode 100644
-index 0000000..61b52e0
+index 0000000..62fb05b
 --- /dev/null
 +++ b/app/src/test/java/com/scrcpy/remote/assist/LocalAdbBridgeTest.kt
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,404 @@
 +package com.scrcpy.remote.assist
 +
++import com.scrcpy.remote.scrcpy.ScrcpyOptions
++import com.scrcpy.remote.scrcpy.ScrcpyServerVersion
 +import io.github.muntashirakon.adb.AdbConnection
 +import java.io.ByteArrayInputStream
 +import java.io.ByteArrayOutputStream
@@ -12529,6 +13924,8 @@ index 0000000..61b52e0
 +import org.junit.Assert.assertArrayEquals
 +import org.junit.Assert.assertEquals
 +import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
 +import org.junit.Assert.assertTrue
 +import org.junit.Assert.fail
 +import org.junit.Test
@@ -12604,13 +14001,72 @@ index 0000000..61b52e0
 +    }
 +
 +    @Test
-+    fun bridgesAllowlistedOperationsAndRejectsGenericShell() {
++    fun failClosedSessionGrantParsingRejectsLegacy404ExpiredRevokedEmptyScopeAndWrongDevice() {
++        // 1. Legacy server HTTP 404 MUST fail closed and flag serverUpdateRequired (never grant access!)
++        val legacy404 = LocalAdbBridge.handleGrantHttpError(404)
++        assertNull(legacy404.grant)
++        assertTrue(legacy404.serverUpdateRequired)
++        assertEquals("server_update_required", legacy404.errorCode)
++
++        val nowMs = 1_700_000_000_000L
++        val nowSec = nowMs / 1000L
++
++        // 2. Empty scope MUST be rejected (never promoted to SCREEN_CONTROL)
++        val emptyScope = """{"active":true,"serverTime":$nowSec,"deviceId":"dev-123","session":{"sessionId":"sid-1","operatorId":"op-1","scope":[],"expiresAt":${nowSec + 600}}}"""
++        val emptyRes = LocalAdbBridge.parseRelaySessionGrant(emptyScope, expectedDeviceId = "dev-123", nowMs = nowMs)
++        assertNull(emptyRes.grant)
++        assertEquals("empty_session_scope", emptyRes.errorCode)
++
++        // 3. Expired session MUST be rejected (never clamped to +15s)
++        val expired = """{"active":true,"serverTime":$nowSec,"deviceId":"dev-123","session":{"sessionId":"sid-2","operatorId":"op-1","scope":["screen_control"],"expiresAt":${nowSec - 1}}}"""
++        val expiredRes = LocalAdbBridge.parseRelaySessionGrant(expired, expectedDeviceId = "dev-123", nowMs = nowMs)
++        assertNull(expiredRes.grant)
++        assertEquals("session_expired", expiredRes.errorCode)
++
++        // 4. Revoked session MUST be rejected
++        val revoked = """{"active":true,"serverTime":$nowSec,"deviceId":"dev-123","session":{"sessionId":"sid-3","operatorId":"op-1","scope":["screen_control"],"expiresAt":${nowSec + 600},"revoked":true}}"""
++        val revokedRes = LocalAdbBridge.parseRelaySessionGrant(revoked, nowMs = nowMs)
++        assertNull(revokedRes.grant)
++        assertEquals("session_revoked", revokedRes.errorCode)
++
++        // 5. Device ID mismatch MUST be rejected
++        val wrongDevice = """{"active":true,"serverTime":$nowSec,"deviceId":"dev-other","session":{"sessionId":"sid-4","operatorId":"op-1","scope":["screen_control"],"expiresAt":${nowSec + 600}}}"""
++        val mismatchRes = LocalAdbBridge.parseRelaySessionGrant(wrongDevice, expectedDeviceId = "dev-123", nowMs = nowMs)
++        assertNull(mismatchRes.grant)
++        assertEquals("device_identity_mismatch", mismatchRes.errorCode)
++
++        // 6. Valid grant succeeds with exact scope & expiry
++        val valid = """{"active":true,"serverTime":$nowSec,"deviceId":"dev-123","session":{"sessionId":"sid-ok","operatorId":"op-42","operatorName":"HONOR 200","scope":["screen_control"],"expiresAt":${nowSec + 300}}}"""
++        val validRes = LocalAdbBridge.parseRelaySessionGrant(valid, expectedDeviceId = "dev-123", nowMs = nowMs)
++        val grant = checkNotNull(validRes.grant)
++        assertEquals("sid-ok", grant.sessionId)
++        assertEquals(setOf(AssistBridgePolicy.Capability.SCREEN_CONTROL), grant.capabilities)
++        assertEquals(nowMs + 300_000L, grant.expiresAtMs)
++    }
++
++    @Test
++    fun bridgesAllowlistedOperationsVerifiesScrcpyHashAndRejectsGenericShell() {
++        val bundled = ScrcpyServerVersion.DEFAULT
++        val launchCmd = ScrcpyOptions(scid = 0x0123abcd).toShellCommand(bundled.remotePath)
 +        val largePayload = ByteArray(150_000) { idx -> ((idx * 31) and 0xFF).toByte() }
 +        val receivedFromClient = ByteArrayOutputStream()
++        val serverHashOnDevice = AtomicBoolean(true)
++
 +        val fakeUpstream = object : LocalAdbBridge.UpstreamAdb {
 +            override fun open(destination: String): LocalAdbBridge.UpstreamStream = when (destination) {
 +                "shell:getprop ro.build.version.sdk" -> object : LocalAdbBridge.UpstreamStream {
 +                    override val input: InputStream = ByteArrayInputStream("36\n".toByteArray())
++                    override val output: OutputStream = ByteArrayOutputStream()
++                    override fun close() = Unit
++                }
++                "shell:sha256sum '${bundled.remotePath}'" -> object : LocalAdbBridge.UpstreamStream {
++                    val hash = if (serverHashOnDevice.get()) bundled.sha256 else "0".repeat(64)
++                    override val input: InputStream = ByteArrayInputStream("$hash  ${bundled.remotePath}\n".toByteArray())
++                    override val output: OutputStream = ByteArrayOutputStream()
++                    override fun close() = Unit
++                }
++                "shell:$launchCmd" -> object : LocalAdbBridge.UpstreamStream {
++                    override val input: InputStream = ByteArrayInputStream("scrcpy-started\n".toByteArray())
 +                    override val output: OutputStream = ByteArrayOutputStream()
 +                    override fun close() = Unit
 +                }
@@ -12671,7 +14127,32 @@ index 0000000..61b52e0
 +                    assertEquals("36\n", out.toString(Charsets.UTF_8.name()))
 +                }
 +
-+                // 2. Generic shell commands MUST be rejected by AssistBridgePolicy before reaching upstream
++                // 2. Scrcpy launch succeeds ONLY when on-device SHA-256 matches bundled server
++                serverHashOnDevice.set(false)
++                try {
++                    client.open("shell:$launchCmd").use { fail("Expected rejection when scrcpy-server SHA-256 mismatches") }
++                } catch (_: IOException) {
++                    // Expected active rejection.
++                }
++
++                serverHashOnDevice.set(true)
++                client.open("shell:$launchCmd").use { stream ->
++                    val out = ByteArrayOutputStream()
++                    val buf = ByteArray(64)
++                    try {
++                        stream.openInputStream().use { input ->
++                            while (true) {
++                                val n = input.read(buf)
++                                if (n <= 0) break
++                                out.write(buf, 0, n)
++                            }
++                        }
++                    } catch (_: IOException) {
++                    }
++                    assertEquals("scrcpy-started\n", out.toString(Charsets.UTF_8.name()))
++                }
++
++                // 3. Generic shell commands MUST be rejected by AssistBridgePolicy before reaching upstream
 +                for (blocked in listOf("shell:id", "shell:", "tcpip:5555", "localabstract:evil")) {
 +                    try {
 +                        client.open(blocked).use { fail("Expected rejection for $blocked") }
@@ -12680,7 +14161,7 @@ index 0000000..61b52e0
 +                    }
 +                }
 +
-+                // 3. Large allowlisted scrcpy stream transfers cleanly
++                // 4. Large allowlisted scrcpy stream transfers cleanly
 +                client.open("localabstract:scrcpy_0123abcd").use { stream ->
 +                    val controlMsg = "hello-control-channel".toByteArray()
 +                    stream.openOutputStream().apply {
@@ -12707,6 +14188,10 @@ index 0000000..61b52e0
 +                    }
 +                    assertArrayEquals(controlMsg, synchronized(receivedFromClient) { receivedFromClient.toByteArray() })
 +                }
++
++                // 5. Remote revocation signal closes active bridge immediately
++                LocalAdbBridge.syncRemoteSessionState(null, sessionRevoked = true)
++                assertEquals(0, LocalAdbBridge.activeSessionCount.value)
 +            } finally {
 +                runCatching { client.close() }
 +            }
@@ -12717,7 +14202,8 @@ index 0000000..61b52e0
 +    }
 +
 +    @Test
-+    fun syncValidatorBlocksSensitivePathsAndAllowsScrcpyJar() {
++    fun syncValidatorBlocksSensitivePathsAndRejectsTrojanScrcpyServerUpload() {
++        val bundled = ScrcpyServerVersion.DEFAULT
 +        val grant = AssistBridgePolicy.SessionGrant(
 +            sessionId = "s-sync",
 +            controllerId = "op-1",
@@ -12725,33 +14211,52 @@ index 0000000..61b52e0
 +            capabilities = setOf(AssistBridgePolicy.Capability.SCREEN_CONTROL),
 +            expiresAtMs = System.currentTimeMillis() + 60_000L,
 +        )
-+        fun frame(cmd: String, path: String): ByteArray {
-+            val bytes = path.toByteArray(Charsets.UTF_8)
-+            return ByteBuffer.allocate(8 + bytes.size).order(ByteOrder.LITTLE_ENDIAN)
++        fun frame(cmd: String, payload: ByteArray): ByteArray =
++            ByteBuffer.allocate(8 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
 +                .put(cmd.toByteArray(Charsets.US_ASCII))
-+                .putInt(bytes.size)
-+                .put(bytes)
++                .putInt(payload.size)
++                .put(payload)
 +                .array()
-+        }
 +
++        fun headerOnly(cmd: String, arg: Int): ByteArray =
++            ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
++                .put(cmd.toByteArray(Charsets.US_ASCII))
++                .putInt(arg)
++                .array()
++
++        // 1. STAT on bundled scrcpy-server path passes
 +        val sink = ByteArrayOutputStream()
-+        val validator = LocalAdbBridge.SyncValidatingOutputStream(sink, grant) { true }
-+        val allowed = frame("STAT", "/data/local/tmp/scrcpy-server-v5.0.1")
++        val validator = LocalAdbBridge.SyncValidatingOutputStream(sink, grant, { true })
++        val allowed = frame("STAT", bundled.remotePath.toByteArray(Charsets.UTF_8))
 +        validator.write(allowed)
 +        assertArrayEquals(allowed, sink.toByteArray())
 +
++        // 2. RECV on sensitive file is rejected with zero bytes forwarded
 +        val deniedSink = ByteArrayOutputStream()
-+        val deniedValidator = LocalAdbBridge.SyncValidatingOutputStream(deniedSink, grant) { true }
++        val deniedValidator = LocalAdbBridge.SyncValidatingOutputStream(deniedSink, grant, { true })
 +        try {
-+            deniedValidator.write(frame("RECV", "/data/misc/adb/adb_keys"))
++            deniedValidator.write(frame("RECV", "/data/misc/adb/adb_keys".toByteArray(Charsets.UTF_8)))
 +            fail("Expected sync policy rejection for adb_keys")
 +        } catch (_: IOException) {
 +            assertEquals(0, deniedSink.size())
 +        }
++
++        // 3. Trojanized scrcpy-server SEND MUST be rejected at DONE before committing
++        val trojanSink = ByteArrayOutputStream()
++        val trojanValidator = LocalAdbBridge.SyncValidatingOutputStream(trojanSink, grant, { true })
++        trojanValidator.write(frame("SEND", "${bundled.remotePath},33188".toByteArray(Charsets.UTF_8)))
++        trojanValidator.write(frame("DATA", "FAKE-TROJAN-JAR-PAYLOAD".toByteArray(Charsets.UTF_8)))
++        try {
++            trojanValidator.write(headerOnly("DONE", 123456))
++            fail("Expected SHA-256 mismatch rejection on trojanized scrcpy-server")
++        } catch (_: IOException) {
++            // Expected: DONE was never forwarded.
++            assertFalse(trojanSink.toString(Charsets.ISO_8859_1.name()).contains("DONE"))
++        }
 +    }
 +
 +    @Test
-+    fun refusesConnectWhenAuthorizationRevokedOrGrantExpired() {
++    fun refusesConnectWhenAuthorizationRevokedOrGrantRejected() {
 +        val authorized = AtomicBoolean(false)
 +        val (server, _) = exposeOverLocalTcp(
 +            openUpstream = { throw IOException("Should not open upstream when unauthorized") },
@@ -12787,9 +14292,237 @@ index 0000000..61b52e0
 +        assertEquals("OPPO CPH2551", DeviceIdentity.defaultDeviceName("OPPO", "CPH2551"))
 +        assertEquals("Samsung Galaxy S24", DeviceIdentity.defaultDeviceName("samsung", "Samsung Galaxy S24"))
 +        assertEquals("Android", DeviceIdentity.defaultDeviceName("", ""))
-+        assertEquals("0.9.18-beta", UpdateChecker.extractSemver("v0.9.18-beta"))
-+        assertTrue(UpdateChecker.compareVersions("0.9.18-beta", "0.9.17-beta") > 0)
-+        assertTrue(UpdateChecker.compareVersions("0.9.18", "0.9.18-beta") > 0)
-+        assertEquals(0, UpdateChecker.compareVersions("0.9.18-beta", "0.9.18-beta"))
++        assertEquals("0.9.19-beta", UpdateChecker.extractSemver("v0.9.19-beta"))
++        assertTrue(UpdateChecker.compareVersions("0.9.19-beta", "0.9.18-beta") > 0)
++        assertTrue(UpdateChecker.compareVersions("0.9.19", "0.9.19-beta") > 0)
++        assertEquals(0, UpdateChecker.compareVersions("0.9.19-beta", "0.9.19-beta"))
++    }
++}
+diff --git a/app/src/test/java/com/scrcpy/remote/assist/ServerFailoverAndUpdatesTest.kt b/app/src/test/java/com/scrcpy/remote/assist/ServerFailoverAndUpdatesTest.kt
+new file mode 100644
+index 0000000..49e5b95
+--- /dev/null
++++ b/app/src/test/java/com/scrcpy/remote/assist/ServerFailoverAndUpdatesTest.kt
+@@ -0,0 +1,222 @@
++package com.scrcpy.remote.assist
++
++import com.scrcpy.remote.alerts.CareBackup
++import java.io.ByteArrayInputStream
++import java.io.IOException
++import java.security.KeyPairGenerator
++import java.security.Signature
++import java.security.spec.ECGenParameterSpec
++import java.util.Base64
++import java.util.concurrent.atomic.AtomicLong
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.JsonPrimitive
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Before
++import org.junit.Test
++
++class ServerFailoverAndUpdatesTest {
++
++    @Before
++    fun reset() {
++        ServerFailover.resetForTests()
++    }
++
++    @Test
++    fun failoverSwitchesOnTransportAnd5xxErrorsAndFailsClosedOn4xx() {
++        val clock = AtomicLong(1_000_000L)
++        val candidates = listOf("remoto.jolufasoft.com", "backup.tailf7133f.ts.net")
++
++        // 1. Primary fails with IOException -> switches to backup cleanly
++        val first = ServerFailover.executeWithFailover(candidates, preferred = "remoto.jolufasoft.com", nowMs = clock::get) { host ->
++            if (host == "remoto.jolufasoft.com") throw IOException("Connection reset")
++            "ok-from-$host"
++        }
++        assertEquals("backup.tailf7133f.ts.net", first.host)
++        assertTrue(first.switched)
++        assertTrue(ServerFailover.snapshot.value.usingFallback)
++        assertEquals("backup.tailf7133f.ts.net", ServerFailover.snapshot.value.activeHost)
++
++        // 2. Subsequent call during cooldown prefers healthy backup first without wasting timeout on dead primary
++        val triedOrder = mutableListOf<String>()
++        val second = ServerFailover.executeWithFailover(candidates, preferred = "remoto.jolufasoft.com", nowMs = clock::get) { host ->
++            triedOrder += host
++            "ok-2"
++        }
++        assertEquals("backup.tailf7133f.ts.net", second.host)
++        assertEquals(listOf("backup.tailf7133f.ts.net"), triedOrder)
++
++        // 3. After failback hysteresis interval (>90s), primary is re-evaluated and recovers cleanly
++        clock.addAndGet(100_000L)
++        val third = ServerFailover.executeWithFailover(candidates, preferred = "remoto.jolufasoft.com", nowMs = clock::get) { host ->
++            "recovered-$host"
++        }
++        assertEquals("remoto.jolufasoft.com", third.host)
++        assertFalse(third.switched)
++        assertFalse(ServerFailover.snapshot.value.usingFallback)
++
++        // 4. HTTP 404 (legacy server without /devices/session) MUST NOT silently failover
++        val attempts404 = mutableListOf<String>()
++        try {
++            ServerFailover.executeWithFailover(candidates, preferred = "remoto.jolufasoft.com", nowMs = clock::get) { host ->
++                attempts404 += host
++                throw LoginException(404)
++            }
++            fail("Expected LoginException(404)")
++        } catch (error: LoginException) {
++            assertEquals(404, error.status)
++            assertEquals(listOf("remoto.jolufasoft.com"), attempts404)
++        }
++    }
++
++    @Test
++    fun adaptsAssistProfileBetweenWssAndTailnetPreservingHostKeyAndRelayPort() {
++        val base = AssistProfile(
++            host = "remoto.jolufasoft.com",
++            port = 2223,
++            user = "remote-device-01",
++            fingerprint = "SHA256:" + "A".repeat(43),
++            relayPort = 27005,
++            adbPort = 5555,
++            tunnelServer = "remoto.jolufasoft.com",
++            tunnelToken = "a".repeat(43),
++            presenceToken = "b".repeat(43),
++        )
++        val tailnet = ServerFailover.adaptProfileForHost(base, "nodo.tailf7133f.ts.net")
++        assertNotNull(tailnet)
++        assertEquals("nodo.tailf7133f.ts.net", tailnet!!.host)
++        assertEquals("", tailnet.tunnelServer)
++        assertEquals(base.fingerprint, tailnet.fingerprint)
++        assertEquals(base.relayPort, tailnet.relayPort)
++        assertEquals(base.presenceToken, tailnet.presenceToken)
++
++        val backToWss = ServerFailover.adaptProfileForHost(tailnet, "remoto.jolufasoft.com")
++        assertNotNull(backToWss)
++        assertEquals("remoto.jolufasoft.com", backToWss!!.tunnelServer)
++        assertEquals(base.fingerprint, backToWss.fingerprint)
++    }
++
++    @Test
++    fun updateManifestEnforcesHttpsCertPinningAntiDowngradeSdkAndSignature() {
++        val validSha = "a".repeat(64)
++        fun manifestJson(
++            version: String = "0.9.20-beta",
++            versionCode: Int = 31,
++            minSdk: Int = 26,
++            sha256: String = validSha,
++            apkUrl: String = "https://remoto.jolufasoft.com/downloads/JolufaSoft-Remote-0.9.20-beta.apk",
++            certSha256: String = UpdateChecker.PERMANENT_CERT_SHA256,
++            signature: String = "",
++            signatureAlg: String = "",
++        ): String = JsonObject(
++            mapOf(
++                "version" to JsonPrimitive(version),
++                "versionCode" to JsonPrimitive(versionCode),
++                "minSdk" to JsonPrimitive(minSdk),
++                "sha256" to JsonPrimitive(sha256),
++                "apkUrl" to JsonPrimitive(apkUrl),
++                "certSha256" to JsonPrimitive(certSha256),
++                "releaseNotes" to JsonPrimitive("Correcciones de seguridad."),
++                "signature" to JsonPrimitive(signature),
++                "signatureAlg" to JsonPrimitive(signatureAlg),
++            ),
++        ).toString()
++
++        // 1. Valid newer update
++        val ok = UpdateChecker.parseManifest(manifestJson(), currentVersion = "0.9.19-beta", currentVersionCode = 30L, deviceSdk = 36)
++        assertTrue(ok.reachable)
++        assertTrue(ok.updateAvailable)
++        assertTrue(ok.compatible)
++        assertNotNull(ok.manifest)
++
++        // 2. Downgrade blocked
++        val downgrade = UpdateChecker.parseManifest(manifestJson(version = "0.9.18-beta", versionCode = 29), currentVersion = "0.9.19-beta", currentVersionCode = 30L, deviceSdk = 36)
++        assertFalse(downgrade.updateAvailable)
++        assertTrue(downgrade.downgradeBlocked)
++
++        // 3. Incompatible minSdk blocked
++        val tooNew = UpdateChecker.parseManifest(manifestJson(minSdk = 37), currentVersion = "0.9.19-beta", currentVersionCode = 30L, deviceSdk = 36)
++        assertFalse(tooNew.updateAvailable)
++        assertFalse(tooNew.compatible)
++
++        // 4. Plain HTTP URL rejected
++        val httpOnly = UpdateChecker.parseManifest(manifestJson(apkUrl = "http://remoto.jolufasoft.com/app.apk"), currentVersion = "0.9.19-beta", currentVersionCode = 30L, deviceSdk = 36)
++        assertFalse(httpOnly.updateAvailable)
++        assertNull(httpOnly.manifest)
++
++        // 5. Wrong certificate fingerprint rejected
++        val wrongCert = UpdateChecker.parseManifest(manifestJson(certSha256 = "f".repeat(64)), currentVersion = "0.9.19-beta", currentVersionCode = 30L, deviceSdk = 36)
++        assertFalse(wrongCert.updateAvailable)
++        assertNull(wrongCert.manifest)
++
++        // 6. Optional ECDSA manifest signature verification
++        val kpg = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
++        val kp = kpg.generateKeyPair()
++        val spki = Base64.getEncoder().encodeToString(kp.public.encoded)
++        val draft = UpdateChecker.UpdateManifest("0.9.20-beta", 31L, 26, validSha, "https://remoto.jolufasoft.com/downloads/JolufaSoft-Remote-0.9.20-beta.apk", UpdateChecker.PERMANENT_CERT_SHA256)
++        val sig = Signature.getInstance("SHA256withECDSA").run {
++            initSign(kp.private)
++            update(draft.canonicalPayload().toByteArray(Charsets.UTF_8))
++            Base64.getEncoder().encodeToString(sign())
++        }
++        val signedOk = UpdateChecker.parseManifest(
++            manifestJson(signature = sig, signatureAlg = "SHA256withECDSA"),
++            currentVersion = "0.9.19-beta",
++            currentVersionCode = 30L,
++            deviceSdk = 36,
++            pinnedManifestPublicKeySpkiBase64 = spki,
++        )
++        assertTrue(signedOk.updateAvailable)
++
++        val tampered = UpdateChecker.parseManifest(
++            manifestJson(sha256 = "b".repeat(64), signature = sig, signatureAlg = "SHA256withECDSA"),
++            currentVersion = "0.9.19-beta",
++            currentVersionCode = 30L,
++            deviceSdk = 36,
++            pinnedManifestPublicKeySpkiBase64 = spki,
++        )
++        assertFalse(tampered.updateAvailable)
++    }
++
++    @Test
++    fun careBackupEncryptsDecryptsAndRejectsWrongPasswordOrTampering() {
++        val config = CareBackup.Config(
++            servers = setOf("remoto.jolufasoft.com"),
++            principal = "remoto.jolufasoft.com",
++            backup = "",
++            areas = "",
++            interval = 60,
++            packages = "com.example.demo",
++            offlineNumber = "+5491112345678",
++            senders = "",
++            contains = "",
++            numbers = "",
++        )
++        val blob = CareBackup.encrypt(config, "ClaveSeguraTest123!".toCharArray())
++        val restored = CareBackup.decrypt(ByteArrayInputStream(blob), "ClaveSeguraTest123!".toCharArray())
++        assertEquals(config.servers, restored.servers)
++        assertEquals(config.packages, restored.packages)
++        assertEquals(config.offlineNumber, restored.offlineNumber)
++
++        // Wrong password must fail GCM authentication
++        try {
++            CareBackup.decrypt(ByteArrayInputStream(blob), "OtraClaveIncorrecta1!".toCharArray())
++            fail("Expected decryption failure for wrong password")
++        } catch (_: Exception) {
++            // Expected AEADBadTagException
++        }
++
++        // Tampered ciphertext byte must fail GCM authentication
++        val tampered = blob.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
++        try {
++            CareBackup.decrypt(ByteArrayInputStream(tampered), "ClaveSeguraTest123!".toCharArray())
++            fail("Expected decryption failure for tampered backup")
++        } catch (_: Exception) {
++            // Expected AEADBadTagException
++        }
 +    }
 +}

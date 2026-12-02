@@ -403,10 +403,15 @@ class PanelTargets:
             return self._status_locked()
 
     def disconnect(self):
+        had_target = self.device_id is not None or self.android is not None
         self.generation += 1
         self.device_id = None
         self.android = None
         self.connection.close()
+        if had_target and self.relay:
+            host, token, _ = self.relay
+            with contextlib.suppress(PanelError):
+                relay_request(host, "disconnect", {}, token)
 
     def select(self, device_id):
         if not self.relay or not isinstance(device_id, str):

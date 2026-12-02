@@ -303,6 +303,93 @@ class Integration(unittest.TestCase):
             self.assertEqual(migrated.state["devices"]["legacy-dev"]["account"], relay.DEVICE)
             self.assertEqual(migrated.state["operators"]["legacy-op"]["account"], relay.OPERATOR)
 
+    def test_health_and_updates_manifest_endpoints(self):
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        with urllib.request.urlopen(f"{base}/jremote/health", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            health = json.loads(resp.read())
+            self.assertTrue(health["ok"])
+            self.assertEqual(health["version"], relay.RELAY_VERSION)
+            self.assertTrue(health["sessionGrants"])
+            self.assertTrue(health["updatesChannel"])
+
+        # Unpublished manifest returns 404
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"{base}/jremote/updates/latest.json", timeout=5)
+        self.assertEqual(ctx.exception.code, 404)
+
+        # Valid published manifest returns 200
+        updates_dir = self.server.relay.directory / "updates"
+        updates_dir.mkdir(exist_ok=True)
+        manifest = {
+            "version": "0.9.19-beta",
+            "versionCode": 30,
+            "minSdk": 26,
+            "sha256": "a" * 64,
+            "apkUrl": "https://remoto.jolufasoft.com/downloads/JolufaSoft-Remote-0.9.19-beta.apk",
+            "certSha256": relay.PERMANENT_CERT_SHA256,
+            "releaseNotes": "Versión 0.9.19-beta",
+        }
+        (updates_dir / "latest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with urllib.request.urlopen(f"{base}/jremote/updates/latest.json", timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            served = json.loads(resp.read())
+            self.assertEqual(served["version"], "0.9.19-beta")
+            self.assertEqual(served["versionCode"], 30)
+
+        # Invalid cert fingerprint in manifest is rejected (503)
+        manifest["certSha256"] = "0" * 64
+        (updates_dir / "latest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            urllib.request.urlopen(f"{base}/jremote/updates/latest.json", timeout=5)
+        self.assertEqual(ctx2.exception.code, 503)
+
+    def test_operator_disconnect_and_heartbeat_revocation_signal(self):
+        operator = self.email("disconnect@test.example", 60, 61)
+        guest = self.call("guest/enroll", {"name": "Equipo prueba", "publicKey": key(62), "websocket": True})
+        guest_id = relay.public_key(key(62))[1]
+        guest_token = guest["presenceToken"]
+        code = self.call("pair/new", {"permanent": False}, guest_token)["code"]
+        proof = self.call("pair/claim", {"code": code}, operator)["proof"]
+        self.call("pair/approve", {"code": code, "proof": proof}, guest_token)
+        connected = self.call("connect", {"id": guest_id, "websocket": True}, operator)
+
+        # Heartbeat confirms active session ID
+        hb_active = self.call("devices/heartbeat", {"status": "session", "adbReady": True, "transportReady": True, "sessionActive": True}, guest_token)
+        self.assertTrue(hb_active["sessionActive"])
+        self.assertFalse(hb_active["sessionRevoked"])
+        self.assertEqual(hb_active["activeSessionId"], connected["sessionId"])
+
+        # Operator disconnect revokes activeSession immediately
+        disc = self.call("disconnect", {}, operator)
+        self.assertTrue(disc["disconnected"])
+        sess_after = self.call("devices/session", token=guest_token)
+        self.assertFalse(sess_after["active"])
+        self.assertEqual(sess_after["deviceId"], guest_id)
+        hb_revoked = self.call("devices/heartbeat", {"status": "ready", "adbReady": True, "transportReady": True}, guest_token)
+        self.assertFalse(hb_revoked["sessionActive"])
+        self.assertTrue(hb_revoked["sessionRevoked"])
+
+    def test_account_disable_revokes_active_session_immediately(self):
+        salt = "44" * 16
+        admin_pw = "contraseña-admin-prueba"
+        self.server.relay.accounts[relay.OPERATOR] = {
+            "role": relay.OPERATOR, "name": "Admin", "enabled": True, "salt": salt,
+            "digest": relay.password_hash(admin_pw, salt),
+        }
+        admin_login = self.call("login", credentials(70, 71, username=relay.OPERATOR, password=admin_pw, name="Admin"))
+        admin_token = admin_login["permissions"][relay.OPERATOR]["token"]
+        self.call("accounts/create", {"username": "hija", "password": "clave-segura-hija-123", "role": relay.BOTH, "name": "Hija"}, admin_token)
+        user_login = self.call("login", credentials(72, 73, username="hija", password="clave-segura-hija-123", name="OPPO Hija"))
+        op_tok = user_login["permissions"][relay.OPERATOR]["token"]
+        dev_tok = user_login["permissions"][relay.DEVICE]["presenceToken"]
+        dev_id = user_login["permissions"][relay.DEVICE]["deviceId"]
+        self.call("connect", {"id": dev_id, "websocket": True}, op_tok)
+        self.assertTrue(self.call("devices/session", token=dev_tok)["active"])
+        # Disabling account must revoke activeSession immediately
+        self.call("accounts/status", {"username": "hija", "enabled": False}, admin_token)
+        self.assertTrue(self.server.relay.state["devices"][dev_id]["activeSession"]["revoked"])
+
 
 class MailTransport(unittest.TestCase):
     def test_configured_smtp_reuses_sender_and_upgrades_to_tls(self):
