@@ -9,6 +9,8 @@ const I18N = {
     checkAdb: "Comprobar ADB", appsTitle: "Aplicaciones", showApps: "Ver aplicaciones", hideApps: "Ocultar aplicaciones",
     appType: "Tipo de aplicación", thirdParty: "De terceros", systemApps: "Del sistema",
     appFilter: "Buscar por paquete", prev: "Anterior", next: "Siguiente",
+    helpCenterTitle: "Asistencia a un toque", helpCenterHint: "Solicitudes de ayuda de contactos de confianza (🔴 Urgente · 🟠 Importante · 🟡 Cuando puedas · 🟢 Sin apuro · 📅 Programar).",
+    quickAttending: "Ya te atiendo", quick5m: "Dame 5 min",
   },
   en: {
     subtitle: "Web control", loginTitle: "Remote control access", loginCodeLabel: "Code shown in terminal",
@@ -18,6 +20,8 @@ const I18N = {
     checkAdb: "Check ADB", appsTitle: "Applications", showApps: "Show applications", hideApps: "Hide applications",
     appType: "Application type", thirdParty: "Third-party", systemApps: "System",
     appFilter: "Filter by package", prev: "Previous", next: "Next",
+    helpCenterTitle: "One-Tap Assistance", helpCenterHint: "Help requests from trusted contacts (🔴 Urgent · 🟠 Important · 🟡 When possible · 🟢 No rush · 📅 Schedule).",
+    quickAttending: "On it now", quick5m: "Give me 5 min",
   },
 };
 let currentLang = (localStorage.getItem("jremote_lang") === "en") ? "en" : "es";

@@ -12,6 +12,7 @@ import time
 import threading
 import smtplib
 import ssl
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -134,7 +135,15 @@ class Relay:
         self.state.setdefault("devices", {})
         self.state.setdefault("operators", {})
         self.state.setdefault("sessionHistory", [])
+        self.state.setdefault("securityAudit", [])
         self.state.setdefault("visualProfiles", {})
+        self.state.setdefault("authorizations", {})
+        self.state.setdefault("trustLists", {})
+        self.state.setdefault("blacklists", {})
+        self.state.setdefault("screenshots", {})
+        self.state.setdefault("schedules", {})
+        self.state.setdefault("fileTransfers", {})
+        self.state.setdefault("helpRequests", [])
         self.state.setdefault("retentionDays", 90)
         self.accounts = self.state.setdefault("accounts", {})
         for username, entry in config["users"].items():
@@ -328,11 +337,116 @@ class Relay:
 
     def can_connect(self, identity, operator, target):
         device = self.state["devices"].get(target)
-        return bool(device and device.get("authorized", True)
-                    and self.accounts.get(device["account"], {}).get("enabled")
-                    and (device["account"] == operator["account"]
-                         or self.grant(identity, operator, target)
-                         or (operator["account"] == OPERATOR and device["account"] == DEVICE)))
+        if not (device and device.get("authorized", True)
+                and self.accounts.get(device["account"], {}).get("enabled")):
+            return False
+        if self.is_blacklisted(device["account"], target_user=operator["account"], target_device=operator.get("deviceId"), operator_id=identity):
+            return False
+        if (device["account"] == operator["account"]
+                or self.grant(identity, operator, target)
+                or (operator["account"] == OPERATOR and device["account"] == DEVICE)):
+            return True
+        rule = self.find_active_authorization(device["account"], operator["account"], target, identity)
+        return rule is not None
+
+    def record_security_audit(self, account, event_type, **details):
+        log = self.state.setdefault("securityAudit", [])
+        log.append({"ts": int(time.time()), "account": account, "type": event_type, **details})
+        if len(log) > 500:
+            del log[:-500]
+
+    def is_blacklisted(self, owner_account, target_user=None, target_device=None, operator_id=None):
+        entries = self.state.setdefault("blacklists", {}).get(owner_account, [])
+        if not entries:
+            return False
+        now = int(time.time())
+        active = []
+        blocked = False
+        for item in entries:
+            exp = item.get("expiresAt")
+            if exp is not None and int(exp) > 0 and int(exp) <= now:
+                continue
+            active.append(item)
+            t_type = item.get("targetType")
+            t_val = item.get("targetId")
+            if t_type == "user" and target_user and t_val == target_user:
+                blocked = True
+            elif t_type == "device" and t_val and t_val in (target_device, operator_id):
+                blocked = True
+            elif t_type == "request" and t_val and t_val in (target_user, target_device, operator_id):
+                blocked = True
+        if len(active) != len(entries):
+            self.state["blacklists"][owner_account] = active
+        return blocked
+
+    def evaluate_authorization_rule(self, rule, now_ts=None):
+        now = int(time.time()) if now_ts is None else int(now_ts)
+        if rule.get("status") != "active":
+            return False, rule.get("status", "revoked")
+        exp = rule.get("expiresAt")
+        if exp is not None and int(exp) > 0 and now >= int(exp):
+            rule["status"] = "expired"
+            return False, "expired_time"
+        max_sess = rule.get("maxSessions")
+        if max_sess is not None and int(max_sess) > 0 and int(rule.get("usedSessions", 0)) >= int(max_sess):
+            rule["status"] = "expired"
+            return False, "expired_sessions"
+        tz_offset = int(rule.get("tzOffsetMinutes", 0))
+        dt = datetime.fromtimestamp(now + tz_offset * 60, tz=timezone.utc)
+        allowed_days = rule.get("allowedDays")
+        if isinstance(allowed_days, list) and allowed_days:
+            if dt.isoweekday() not in [int(d) for d in allowed_days]:
+                return False, "outside_allowed_days"
+        w_start = rule.get("windowStartMinute")
+        w_end = rule.get("windowEndMinute")
+        if w_start is not None and w_end is not None:
+            minute_now = dt.hour * 60 + dt.minute
+            ws, we = int(w_start), int(w_end)
+            in_window = (ws <= minute_now <= we) if ws <= we else (minute_now >= ws or minute_now <= we)
+            if not in_window:
+                return False, "outside_time_window"
+        return True, "ok"
+
+    def find_active_authorization(self, owner_account, target_user, device_id, operator_id=None):
+        rules = self.state.setdefault("authorizations", {}).get(owner_account, [])
+        now = int(time.time())
+        for rule in rules:
+            if rule.get("targetUser") and rule.get("targetUser") != target_user:
+                continue
+            if rule.get("targetDeviceId") and rule.get("targetDeviceId") not in (device_id, operator_id):
+                continue
+            ok, _ = self.evaluate_authorization_rule(rule, now)
+            if ok:
+                return rule
+        return None
+
+    def active_capabilities_for_rule(self, rule, now_ts=None):
+        now = int(time.time()) if now_ts is None else int(now_ts)
+        caps = list(rule.get("capabilities") or ["view_control"])
+        elev = rule.get("tempElevation")
+        if isinstance(elev, dict):
+            if int(elev.get("expiresAt", 0)) > now:
+                for c in elev.get("capabilities", []):
+                    if c not in caps:
+                        caps.append(c)
+            else:
+                rule.pop("tempElevation", None)
+        return caps
+
+    def revoke_matching_authorizations(self, owner_account, target_user=None, target_device=None, reason="revoked"):
+        rules = self.state.setdefault("authorizations", {}).get(owner_account, [])
+        revoked_count = 0
+        for rule in rules:
+            if rule.get("status") != "active":
+                continue
+            match_u = target_user and rule.get("targetUser") == target_user
+            match_d = target_device and rule.get("targetDeviceId") == target_device
+            if (target_user is None and target_device is None) or match_u or match_d:
+                rule["status"] = "revoked"
+                rule["revokeReason"] = reason
+                rule.pop("tempElevation", None)
+                revoked_count += 1
+        return revoked_count
 
     def list_devices(self, username, operator_id=None):
         operator = self.state["operators"].get(operator_id)
@@ -781,6 +895,11 @@ class Relay:
             item = self.pairings.get(code)
             if not item or item.get("operator"):
                 return 404, {}
+            dev_owner = self.state["devices"].get(item["device"], {}).get("account", "")
+            if dev_owner and self.is_blacklisted(dev_owner, target_user=operator["account"], target_device=operator.get("deviceId"), operator_id=operator_id):
+                self.record_security_audit(dev_owner, "blocked_pair_claim", operatorAccount=operator["account"], operatorId=operator_id)
+                self.commit()
+                return 403, {"error": "blacklisted"}
             proof = f"{secrets.randbelow(1_000_000):06d}"
             item.update(operator=operator_id, account=operator["account"], name=operator["name"], proof=proof)
             return 200, {"proof": proof}
@@ -973,6 +1092,8 @@ class Relay:
                 self.prune_history()
             self.commit()
             return 200, {"retentionDays": int(self.state.get("retentionDays", 90)), "purged": purge}
+        if path.startswith("/authorizations/") or path.startswith("/trust/") or path.startswith("/blacklist/") or path.startswith("/screenshots/") or path.startswith("/schedule/") or path.startswith("/files/") or path.startswith("/help/requests/") or path in ("/emergency/stop", "/security/audit"):
+            return self.handle_v0920_features(path, operator["account"], identity, data)
         if path.startswith("/accounts"):
             return self.manage_accounts(path, operator["account"], data)
         if path == "/devices/name":
@@ -1050,6 +1171,12 @@ class Relay:
                 self.commit()
             return 200, {"disconnected": True}
         target = data.get("id")
+        device_pre = self.state["devices"].get(target)
+        if device_pre and self.is_blacklisted(device_pre["account"], target_user=operator["account"], target_device=operator.get("deviceId"), operator_id=identity):
+            self.record_rejected_attempt(target, identity, operator, "blacklisted", geo)
+            self.record_security_audit(device_pre["account"], "blocked_connect", operatorAccount=operator["account"], operatorId=identity)
+            self.commit()
+            return 403, {"error": "blacklisted"}
         if not self.can_connect(identity, operator, target):
             self.record_rejected_attempt(target, identity, operator, "unauthorized_or_not_found", geo)
             self.commit()
@@ -1072,26 +1199,79 @@ class Relay:
         device = self.state["devices"][target]
         now = int(time.time())
         same_account = device["account"] == operator["account"]
+        auth_rule = self.find_active_authorization(device["account"], operator["account"], target, identity)
+        # If explicit authorization rules exist for this pair (and no same-account override without rule), validate and consume server-side.
+        if auth_rule is not None:
+            ok_rule, rule_reason = self.evaluate_authorization_rule(auth_rule, now)
+            if not ok_rule:
+                self.record_rejected_attempt(target, identity, operator, rule_reason, geo)
+                self.commit()
+                return 403, {"error": rule_reason}
+            # Reconnect within 45s of same operator/device does NOT consume a new session use.
+            prev_sess = device.get("activeSession")
+            is_reconnect = (
+                isinstance(prev_sess, dict)
+                and not prev_sess.get("revoked")
+                and prev_sess.get("operatorId") == identity
+                and now - int(prev_sess.get("issuedAt", 0)) <= 45
+            )
+            if not is_reconnect:
+                auth_rule["usedSessions"] = int(auth_rule.get("usedSessions", 0)) + 1
+            auth_rule["lastUsedAt"] = now
+            if auth_rule.get("maxSessions") is not None and int(auth_rule["usedSessions"]) >= int(auth_rule["maxSessions"]):
+                # Current session is allowed to run, mark remaining uses exhausted after this session starts.
+                auth_rule["remainingSessions"] = 0
+            else:
+                ms = auth_rule.get("maxSessions")
+                auth_rule["remainingSessions"] = None if ms is None else max(0, int(ms) - int(auth_rule["usedSessions"]))
         is_temp_grant = bool(grant and not same_account and grant.get("expires", 0) > 0)
-        scope = ["screen_control"] if is_temp_grant else ["screen_control", "app_management"]
-        expires_at = min(grant["expires"], now + 900) if is_temp_grant else now + 3600
+        privacy_mode = data.get("privacyMode", "normal")
+        if privacy_mode not in ("normal", "incognito", "enhanced"):
+            privacy_mode = "normal"
+        ephemeral_pub = data.get("ephemeralPubKey", "")
+        if not isinstance(ephemeral_pub, str) or len(ephemeral_pub) > 128:
+            ephemeral_pub = ""
+        if auth_rule is not None:
+            scope = self.active_capabilities_for_rule(auth_rule, now)
+            rule_exp = int(auth_rule.get("expiresAt") or 0)
+            expires_at = min(rule_exp, now + 3600) if rule_exp > now else (now + 3600)
+        else:
+            scope = ["screen_control"] if is_temp_grant else ["screen_control", "app_management"]
+            expires_at = min(grant["expires"], now + 900) if is_temp_grant else now + 3600
         session_id = secrets.token_hex(16)
+        ephemeral_alias = f"eph-{secrets.token_hex(6)}" if privacy_mode == "enhanced" else ""
         device["activeSession"] = {
             "sessionId": session_id,
             "operatorId": identity,
-            "operatorName": operator.get("name", operator["account"]),
+            "operatorName": ephemeral_alias or operator.get("name", operator["account"]),
             "account": operator["account"],
             "scope": scope,
+            "privacyMode": privacy_mode,
+            "ephemeralPubKey": ephemeral_pub,
+            "authorizationId": auth_rule.get("id", "") if auth_rule else "",
             "issuedAt": now,
             "expiresAt": expires_at,
             "revoked": False,
         }
         operator["port"] = device["port"]
-        operator["wssOnly"] = bool(grant and not same_account)
+        operator["wssOnly"] = bool(grant and not same_account) or (auth_rule is not None and not same_account)
         operator["connection"] = session_id
-        self.record_session_start(session_id, target, identity, operator, device, scope, geo, data)
+        if privacy_mode == "incognito":
+            self.record_security_audit(device["account"], "incognito_session_started", deviceId=target, sessionId=session_id)
+        else:
+            self.record_session_start(session_id, target, identity, operator, device, scope, geo if privacy_mode != "enhanced" else {}, data)
         self.commit()
-        return 200, {**self.settings(device["port"]), "sessionId": session_id, "expiresAt": expires_at, "scope": scope, "geo": geo or {}}
+        return 200, {
+            **self.settings(device["port"]),
+            "sessionId": session_id,
+            "expiresAt": expires_at,
+            "scope": scope,
+            "privacyMode": privacy_mode,
+            "ephemeralAlias": ephemeral_alias,
+            "e2eeSupported": bool(ephemeral_pub),
+            "serverTime": now,
+            "geo": {} if privacy_mode == "enhanced" else (geo or {}),
+        }
 
     def device_session(self, token):
         identity = self.device_identity(token)
@@ -1198,6 +1378,643 @@ class Relay:
             return 403, {}
         self.revoke_device_sessions(identity)
         return 200, {"revoked": True}
+
+    def execute_emergency_stop(self, owner_account, actor_id):
+        now = int(time.time())
+        terminated_sessions = 0
+        revoked_auths = 0
+        invalidated_codes = 0
+        # 1. Terminate active sessions & revoke pair links for all devices of this account
+        for dev_id, dev in self.state["devices"].items():
+            if dev.get("account") != owner_account:
+                continue
+            sess = dev.get("activeSession")
+            if isinstance(sess, dict) and not sess.get("revoked"):
+                self.close_session_history(sess.get("sessionId", ""), reason="emergency_stop", outcome="completed")
+                sess["revoked"] = True
+                sess["expiresAt"] = 0
+                terminated_sessions += 1
+            if dev_id in self.links:
+                revoked_auths += len(self.links.pop(dev_id, {}))
+            port = dev.get("port")
+            for op in self.state["operators"].values():
+                if op.get("port") == port:
+                    op.pop("port", None)
+                    op.pop("connection", None)
+        # 2. Revoke all active authorization rules for this account
+        revoked_auths += self.revoke_matching_authorizations(owner_account, reason="emergency_stop")
+        # 3. Invalidate all temporary pairing codes belonging to devices of this account
+        acct_devs = {d_id for d_id, d in self.state["devices"].items() if d.get("account") == owner_account}
+        before_codes = len(self.pairings)
+        self.pairings = {c: item for c, item in self.pairings.items() if item.get("device") not in acct_devs}
+        invalidated_codes = before_codes - len(self.pairings)
+        # 4. Emit push event & record minimal security audit
+        self.emit_push_event(owner_account, "emergency_stop", actor=actor_id, terminatedSessions=terminated_sessions)
+        self.record_security_audit(
+            owner_account, "emergency_stop", actor=actor_id,
+            terminatedSessions=terminated_sessions, revokedAuthorizations=revoked_auths,
+            invalidatedCodes=invalidated_codes,
+        )
+        self.commit()
+        return {
+            "stopped": True,
+            "terminatedSessions": terminated_sessions,
+            "revokedAuthorizations": revoked_auths,
+            "invalidatedCodes": invalidated_codes,
+            "serverTime": now,
+        }
+
+    def device_emergency_stop(self, token):
+        identity = self.device_identity(token)
+        if identity is None:
+            return 403, {}
+        owner = self.state["devices"][identity]["account"]
+        return 200, self.execute_emergency_stop(owner, identity)
+
+    def handle_v0920_features(self, path, account, operator_id, data):
+        now = int(time.time())
+        if path == "/emergency/stop":
+            return 200, self.execute_emergency_stop(account, operator_id)
+        if path == "/security/audit":
+            rows = [r for r in self.state.get("securityAudit", []) if r.get("account") == account]
+            return 200, {"events": rows[-200:], "serverTime": now}
+
+        # --- §1 Advanced Authorizations ---
+        if path == "/authorizations/list":
+            rules = self.state.setdefault("authorizations", {}).get(account, [])
+            for r in rules:
+                if r.get("status") == "active":
+                    self.evaluate_authorization_rule(r, now)
+            return 200, {"authorizations": rules, "serverTime": now}
+        if path == "/authorizations/grant":
+            target_user = str(data.get("targetUser", "")).strip()
+            target_device = str(data.get("targetDeviceId", "")).strip()
+            if not target_user and not target_device:
+                return 400, {"error": "target_required"}
+            if self.is_blacklisted(account, target_user=target_user or None, target_device=target_device or None):
+                return 403, {"error": "target_blacklisted"}
+            max_sessions = data.get("maxSessions")
+            if max_sessions is not None and (type(max_sessions) is not int or max_sessions < 1 or max_sessions > 10000):
+                return 400, {"error": "invalid_max_sessions"}
+            expires_at = data.get("expiresAt")
+            if expires_at is None:
+                hours = data.get("durationHours")
+                days = data.get("durationDays")
+                if hours is not None and isinstance(hours, (int, float)) and hours > 0:
+                    expires_at = now + int(hours * 3600)
+                elif days is not None and isinstance(days, (int, float)) and days > 0:
+                    expires_at = now + int(days * 86400)
+            elif type(expires_at) is not int or expires_at <= now:
+                return 400, {"error": "invalid_expires_at"}
+            allowed_days = data.get("allowedDays")
+            if allowed_days is not None:
+                if not isinstance(allowed_days, list) or not all(type(d) is int and 1 <= d <= 7 for d in allowed_days):
+                    return 400, {"error": "invalid_allowed_days"}
+            w_start = data.get("windowStartMinute")
+            w_end = data.get("windowEndMinute")
+            if (w_start is not None) != (w_end is not None):
+                return 400, {"error": "invalid_window"}
+            if w_start is not None and (type(w_start) is not int or type(w_end) is not int or not (0 <= w_start <= 1439 and 0 <= w_end <= 1439)):
+                return 400, {"error": "invalid_window"}
+            caps = data.get("capabilities")
+            valid_caps = {"view_only", "view_control", "screen_control", "app_admin", "app_management", "communication", "file_transfer", "temp_assist", "custom"}
+            if not isinstance(caps, list) or not caps or not all(isinstance(c, str) and c in valid_caps for c in caps):
+                caps = ["view_only"]
+            rule = {
+                "id": f"auth-{secrets.token_hex(8)}",
+                "owner": account,
+                "targetUser": target_user,
+                "targetDeviceId": target_device,
+                "grantedAt": now,
+                "expiresAt": int(expires_at) if expires_at is not None else None,
+                "maxSessions": max_sessions,
+                "usedSessions": 0,
+                "remainingSessions": max_sessions,
+                "allowedDays": allowed_days or [],
+                "windowStartMinute": w_start,
+                "windowEndMinute": w_end,
+                "tzOffsetMinutes": int(data.get("tzOffsetMinutes", 0)) if isinstance(data.get("tzOffsetMinutes", 0), int) else 0,
+                "capabilities": list(dict.fromkeys(caps)),
+                "status": "active",
+                "lastUsedAt": 0,
+                "note": str(data.get("note", ""))[:160],
+            }
+            rules = self.state.setdefault("authorizations", {}).setdefault(account, [])
+            rules.append(rule)
+            if len(rules) > 200:
+                del rules[:-200]
+            self.record_security_audit(account, "authorization_granted", authId=rule["id"], targetUser=target_user, targetDeviceId=target_device)
+            self.commit()
+            return 200, {"authorization": rule, "serverTime": now}
+        if path in ("/authorizations/modify", "/authorizations/renew", "/authorizations/revoke", "/authorizations/elevate"):
+            auth_id = str(data.get("id", ""))
+            rules = self.state.setdefault("authorizations", {}).get(account, [])
+            rule = next((r for r in rules if r.get("id") == auth_id), None)
+            if rule is None:
+                return 404, {}
+            if path == "/authorizations/revoke":
+                rule["status"] = "revoked"
+                rule["revokeReason"] = str(data.get("reason", "manual"))[:120]
+                rule.pop("tempElevation", None)
+                # Terminate any active session tied to this authorization
+                for dev_id, dev in self.state["devices"].items():
+                    sess = dev.get("activeSession")
+                    if isinstance(sess, dict) and (sess.get("authorizationId") == auth_id or (dev["account"] == account and rule.get("targetUser") and sess.get("account") == rule.get("targetUser"))):
+                        self.revoke_device_sessions(dev_id)
+                self.record_security_audit(account, "authorization_revoked", authId=auth_id)
+            elif path == "/authorizations/renew":
+                add_sessions = int(data.get("addSessions", 0)) if isinstance(data.get("addSessions", 0), int) else 0
+                add_hours = int(data.get("addHours", 0)) if isinstance(data.get("addHours", 0), int) else 0
+                if add_sessions > 0 and rule.get("maxSessions") is not None:
+                    rule["maxSessions"] = int(rule["maxSessions"]) + add_sessions
+                    rule["remainingSessions"] = max(0, int(rule["maxSessions"]) - int(rule.get("usedSessions", 0)))
+                if add_hours > 0:
+                    base = max(now, int(rule.get("expiresAt") or now))
+                    rule["expiresAt"] = base + add_hours * 3600
+                rule["status"] = "active"
+                self.record_security_audit(account, "authorization_renewed", authId=auth_id)
+            elif path == "/authorizations/modify":
+                if "capabilities" in data and isinstance(data["capabilities"], list) and data["capabilities"]:
+                    rule["capabilities"] = [str(c)[:32] for c in data["capabilities"][:10]]
+                if "maxSessions" in data:
+                    rule["maxSessions"] = data["maxSessions"]
+                if "expiresAt" in data:
+                    rule["expiresAt"] = data["expiresAt"]
+                if "allowedDays" in data and isinstance(data["allowedDays"], list):
+                    rule["allowedDays"] = data["allowedDays"]
+                if "windowStartMinute" in data and "windowEndMinute" in data:
+                    rule["windowStartMinute"] = data["windowStartMinute"]
+                    rule["windowEndMinute"] = data["windowEndMinute"]
+                self.record_security_audit(account, "authorization_modified", authId=auth_id)
+            elif path == "/authorizations/elevate":
+                extra_caps = data.get("capabilities")
+                duration_sec = int(data.get("durationSeconds", 300)) if isinstance(data.get("durationSeconds", 300), int) else 300
+                duration_sec = max(30, min(1800, duration_sec))
+                if not isinstance(extra_caps, list) or not extra_caps:
+                    return 400, {}
+                rule["tempElevation"] = {
+                    "capabilities": [str(c)[:32] for c in extra_caps[:6]],
+                    "grantedAt": now,
+                    "expiresAt": now + duration_sec,
+                }
+                self.record_security_audit(account, "authorization_elevated", authId=auth_id, durationSeconds=duration_sec)
+            self.commit()
+            return 200, {"authorization": rule, "serverTime": now}
+        if path == "/authorizations/revoke-all":
+            count = self.revoke_matching_authorizations(account, reason="revoke_all")
+            for dev_id, dev in self.state["devices"].items():
+                if dev.get("account") == account:
+                    self.links.pop(dev_id, None)
+                    self.revoke_device_sessions(dev_id)
+            self.record_security_audit(account, "authorizations_revoked_all", count=count)
+            self.commit()
+            return 200, {"revokedCount": count, "serverTime": now}
+        if path == "/authorizations/forget":
+            target_user = str(data.get("targetUser", "")).strip() or None
+            target_device = str(data.get("targetDeviceId", "")).strip() or None
+            if not target_user and not target_device:
+                return 400, {}
+            self.revoke_matching_authorizations(account, target_user=target_user, target_device=target_device, reason="forgotten")
+            rules = self.state.setdefault("authorizations", {}).get(account, [])
+            self.state["authorizations"][account] = [
+                r for r in rules
+                if not ((target_user and r.get("targetUser") == target_user) or (target_device and r.get("targetDeviceId") == target_device))
+            ]
+            tl = self.state.setdefault("trustLists", {}).setdefault(account, {"trustedUsers": [], "trustedDevices": []})
+            if target_user and target_user in tl["trustedUsers"]:
+                tl["trustedUsers"].remove(target_user)
+            if target_device and target_device in tl["trustedDevices"]:
+                tl["trustedDevices"].remove(target_device)
+            self.record_security_audit(account, "entity_forgotten", targetUser=target_user or "", targetDeviceId=target_device or "")
+            self.commit()
+            return 200, {"forgotten": True, "serverTime": now}
+
+        # --- §2 Trust Lists & Blacklists ---
+        if path == "/trust/list":
+            tl = self.state.setdefault("trustLists", {}).setdefault(account, {"trustedUsers": [], "trustedDevices": []})
+            return 200, {**tl, "serverTime": now}
+        if path == "/trust/update":
+            tl = self.state.setdefault("trustLists", {}).setdefault(account, {"trustedUsers": [], "trustedDevices": []})
+            action = data.get("action", "add")
+            t_type = data.get("targetType", "user")
+            t_id = str(data.get("targetId", "")).strip()
+            if action not in ("add", "remove") or t_type not in ("user", "device") or not t_id:
+                return 400, {}
+            bucket = tl["trustedUsers"] if t_type == "user" else tl["trustedDevices"]
+            if action == "add" and t_id not in bucket:
+                bucket.append(t_id)
+            elif action == "remove" and t_id in bucket:
+                bucket.remove(t_id)
+            self.commit()
+            return 200, {**tl, "serverTime": now}
+        if path == "/blacklist/list":
+            self.is_blacklisted(account)  # trigger lazy expiry cleanup
+            entries = self.state.setdefault("blacklists", {}).get(account, [])
+            return 200, {"blacklist": entries, "serverTime": now}
+        if path == "/blacklist/block":
+            t_type = data.get("targetType", "device")
+            t_id = str(data.get("targetId", "")).strip()
+            if t_type not in ("user", "device", "request") or not t_id:
+                return 400, {}
+            expires_at = data.get("expiresAt")
+            if expires_at is None:
+                dur_h = data.get("durationHours")
+                if dur_h is not None and isinstance(dur_h, (int, float)) and dur_h > 0:
+                    expires_at = now + int(dur_h * 3600)
+            reason = str(data.get("reason", ""))[:160]
+            entry = {
+                "id": f"blk-{secrets.token_hex(6)}",
+                "targetType": t_type,
+                "targetId": t_id,
+                "createdAt": now,
+                "expiresAt": int(expires_at) if expires_at is not None else None,
+                "reason": reason,
+            }
+            entries = self.state.setdefault("blacklists", {}).setdefault(account, [])
+            entries[:] = [e for e in entries if not (e.get("targetType") == t_type and e.get("targetId") == t_id)]
+            entries.append(entry)
+            # Remove from trust list
+            tl = self.state.setdefault("trustLists", {}).setdefault(account, {"trustedUsers": [], "trustedDevices": []})
+            if t_type == "user" and t_id in tl["trustedUsers"]:
+                tl["trustedUsers"].remove(t_id)
+            if t_type == "device" and t_id in tl["trustedDevices"]:
+                tl["trustedDevices"].remove(t_id)
+            # Immediately revoke authorizations, pair links, and active sessions
+            revoked = self.revoke_matching_authorizations(
+                account,
+                target_user=t_id if t_type == "user" else None,
+                target_device=t_id if t_type == "device" else None,
+                reason="blacklisted",
+            )
+            for dev_id, dev in self.state["devices"].items():
+                if dev.get("account") != account:
+                    continue
+                links = self.links.get(dev_id, {})
+                for op_id in list(links):
+                    item = links[op_id]
+                    if (t_type == "user" and item.get("account") == t_id) or (t_type == "device" and op_id == t_id):
+                        del links[op_id]
+                sess = dev.get("activeSession")
+                if isinstance(sess, dict) and (
+                    (t_type == "user" and sess.get("account") == t_id)
+                    or (t_type == "device" and sess.get("operatorId") == t_id)
+                ):
+                    self.revoke_device_sessions(dev_id)
+            self.emit_push_event(account, "blacklist_updated", targetType=t_type, targetId=t_id)
+            self.record_security_audit(account, "entity_blocked", targetType=t_type, targetId=t_id, revokedAuthorizations=revoked)
+            self.commit()
+            return 200, {"blocked": entry, "revokedAuthorizations": revoked, "serverTime": now}
+        if path == "/blacklist/unblock":
+            t_id = str(data.get("targetId", "")).strip()
+            blk_id = str(data.get("id", "")).strip()
+            entries = self.state.setdefault("blacklists", {}).get(account, [])
+            before = len(entries)
+            entries[:] = [e for e in entries if not ((blk_id and e.get("id") == blk_id) or (t_id and e.get("targetId") == t_id))]
+            self.record_security_audit(account, "entity_unblocked", targetId=t_id or blk_id)
+            self.commit()
+            return 200, {"removed": before - len(entries), "serverTime": now}
+
+        # --- §6 Screenshot Exchange Center ---
+        if path.startswith("/screenshots/"):
+            shots = self.state.setdefault("screenshots", {}).setdefault(account, [])
+            shots[:] = [s for s in shots if s.get("expiresAt") is None or int(s["expiresAt"]) > now]
+            if path == "/screenshots/list":
+                meta = [{k: v for k, v in s.items() if k != "payload"} for s in shots]
+                return 200, {"screenshots": meta, "serverTime": now}
+            if path == "/screenshots/request":
+                target_dev = str(data.get("targetDeviceId", "")).strip()
+                expiry = str(data.get("expiryPolicy", "1h"))
+                if expiry not in ("after_view", "1h", "1d", "7d", "manual"):
+                    expiry = "1h"
+                ttl_map = {"after_view": 86400, "1h": 3600, "1d": 86400, "7d": 7 * 86400, "manual": None}
+                ttl = ttl_map[expiry]
+                shot = {
+                    "id": f"shot-{secrets.token_hex(8)}",
+                    "fromOperator": operator_id,
+                    "targetDeviceId": target_dev,
+                    "status": "pending",
+                    "expiryPolicy": expiry,
+                    "createdAt": now,
+                    "expiresAt": (now + ttl) if ttl is not None else None,
+                    "encrypted": bool(data.get("encrypted", False)),
+                    "payload": "",
+                }
+                shots.append(shot)
+                self.emit_push_event(account, "screenshot_requested", screenshotId=shot["id"], targetDeviceId=target_dev)
+                self.commit()
+                return 200, {"screenshot": {k: v for k, v in shot.items() if k != "payload"}, "serverTime": now}
+            if path == "/screenshots/respond":
+                sid = str(data.get("id", ""))
+                approved = bool(data.get("approved", False))
+                shot = next((s for s in shots if s.get("id") == sid), None)
+                if shot is None:
+                    return 404, {}
+                shot["status"] = "approved" if approved else "declined"
+                if approved and isinstance(data.get("payload"), str):
+                    shot["payload"] = data["payload"][:180000]
+                    shot["encrypted"] = bool(data.get("encrypted", shot.get("encrypted", False)))
+                self.commit()
+                return 200, {"status": shot["status"], "serverTime": now}
+            if path == "/screenshots/view":
+                sid = str(data.get("id", ""))
+                shot = next((s for s in shots if s.get("id") == sid), None)
+                if shot is None:
+                    return 404, {}
+                result = dict(shot)
+                if shot.get("expiryPolicy") == "after_view":
+                    shots.remove(shot)
+                    self.commit()
+                return 200, {"screenshot": result, "deletedAfterView": shot.get("expiryPolicy") == "after_view", "serverTime": now}
+            if path == "/screenshots/delete":
+                sid = str(data.get("id", ""))
+                before = len(shots)
+                shots[:] = [s for s in shots if s.get("id") != sid]
+                self.commit()
+                return 200, {"deleted": before - len(shots), "serverTime": now}
+
+        # --- §8 Assistance Schedule (Agenda) ---
+        if path.startswith("/schedule/"):
+            items = self.state.setdefault("schedules", {}).setdefault(account, [])
+            if path == "/schedule/list":
+                return 200, {"schedules": items, "serverTime": now}
+            if path == "/schedule/create":
+                scheduled_at = data.get("scheduledAt")
+                if type(scheduled_at) is not int or scheduled_at <= 0:
+                    return 400, {}
+                entry = {
+                    "id": f"sch-{secrets.token_hex(6)}",
+                    "deviceId": str(data.get("deviceId", ""))[:64],
+                    "contact": str(data.get("contact", ""))[:80],
+                    "scheduledAt": scheduled_at,
+                    "reminderMinutes": int(data.get("reminderMinutes", 15)) if isinstance(data.get("reminderMinutes", 15), int) else 15,
+                    "notes": str(data.get("notes", ""))[:300],
+                    "status": "pending",
+                    "autoStart": False,
+                    "createdAt": now,
+                }
+                items.append(entry)
+                self.commit()
+                return 200, {"schedule": entry, "serverTime": now}
+            sid = str(data.get("id", ""))
+            entry = next((s for s in items if s.get("id") == sid), None)
+            if entry is None:
+                return 404, {}
+            if path == "/schedule/confirm":
+                entry["status"] = "confirmed"
+            elif path == "/schedule/cancel":
+                entry["status"] = "cancelled"
+            elif path == "/schedule/update":
+                if isinstance(data.get("scheduledAt"), int) and data["scheduledAt"] > 0:
+                    entry["scheduledAt"] = data["scheduledAt"]
+                if isinstance(data.get("notes"), str):
+                    entry["notes"] = data["notes"][:300]
+                if isinstance(data.get("status"), str) and data["status"] in ("pending", "confirmed", "completed", "cancelled"):
+                    entry["status"] = data["status"]
+            self.commit()
+            return 200, {"schedule": entry, "serverTime": now}
+
+        # --- §12 Secure File Transfer Coordination ---
+        if path.startswith("/files/"):
+            transfers = self.state.setdefault("fileTransfers", {}).setdefault(account, [])
+            if path == "/files/list":
+                return 200, {"transfers": transfers[-100:], "serverTime": now}
+            if path == "/files/offer":
+                fname = str(data.get("fileName", "")).strip()[:180]
+                fsize = data.get("fileSize")
+                sha = str(data.get("sha256", "")).lower()
+                if not fname or type(fsize) is not int or fsize < 0 or (sha and not SHA256_HEX.fullmatch(sha)):
+                    return 400, {}
+                entry = {
+                    "id": f"ft-{secrets.token_hex(6)}",
+                    "targetDeviceId": str(data.get("targetDeviceId", ""))[:64],
+                    "fileName": os.path.basename(fname),
+                    "fileSize": fsize,
+                    "sha256": sha,
+                    "resumedOffset": max(0, int(data.get("resumedOffset", 0))) if isinstance(data.get("resumedOffset", 0), int) else 0,
+                    "noOverwrite": True,
+                    "status": "pending_acceptance",
+                    "createdAt": now,
+                }
+                transfers.append(entry)
+                self.emit_push_event(account, "file_offered", transferId=entry["id"], fileName=entry["fileName"], fileSize=fsize)
+                self.commit()
+                return 200, {"transfer": entry, "serverTime": now}
+            tid = str(data.get("id", ""))
+            entry = next((t for t in transfers if t.get("id") == tid), None)
+            if entry is None:
+                return 404, {}
+            if path == "/files/respond":
+                accepted = bool(data.get("accepted", False))
+                entry["status"] = "accepted" if accepted else "rejected"
+                if isinstance(data.get("resumedOffset"), int) and data["resumedOffset"] >= 0:
+                    entry["resumedOffset"] = data["resumedOffset"]
+            elif path == "/files/cancel":
+                entry["status"] = "cancelled"
+            self.commit()
+            return 200, {"transfer": entry, "serverTime": now}
+
+        # --- §P1 One-Tap Assistance (Asistencia a un toque) ---
+        if path.startswith("/help/requests/"):
+            return self.handle_one_tap_help(path, account, operator_id, data)
+
+        return 404, {}
+
+    def device_one_tap_help(self, path, token, data):
+        matched = self.operator_identity(token)
+        if matched is not None:
+            op_id, op = matched
+            return self.handle_one_tap_help(path, op["account"], op_id, data)
+        dev_id = self.device_identity(token)
+        if dev_id is None:
+            return 403, {}
+        owner = self.state["devices"][dev_id]["account"]
+        return self.handle_one_tap_help(path, owner, dev_id, data)
+
+    def handle_one_tap_help(self, path, account, actor_id, data):
+        now = int(time.time())
+        reqs = self.state.setdefault("helpRequests", [])
+        # Auto-expire overdue pending/sent/received/read requests
+        for r in reqs:
+            exp = r.get("expiresAt")
+            if exp is not None and int(exp) > 0 and now >= int(exp) and r.get("status") in ("sent", "received", "read"):
+                r["status"] = "expired"
+                r["updatedAt"] = now
+
+        if path == "/help/requests/create":
+            target_account = str(data.get("targetAccount", "")).strip() or account
+            if target_account not in self.accounts or not self.accounts[target_account].get("enabled"):
+                return 404, {"error": "target_unavailable"}
+            # Respect server-enforced blacklists
+            if self.is_blacklisted(target_account, target_user=account, target_device=data.get("deviceId") or actor_id, operator_id=actor_id):
+                self.record_security_audit(target_account, "blocked_help_request", fromAccount=account, actorId=actor_id)
+                self.commit()
+                return 403, {"error": "blacklisted"}
+            # Idempotent deduplication by clientRequestId (prevents duplicate offline retries)
+            client_req_id = str(data.get("clientRequestId", "")).strip()[:64]
+            if client_req_id:
+                existing = next(
+                    (r for r in reqs if r.get("fromAccount") == account and r.get("clientRequestId") == client_req_id),
+                    None,
+                )
+                if existing is not None:
+                    return 200, {"request": existing, "deduplicated": True, "serverTime": now}
+            # Anti-abuse rate limit (max 1 creation per 3s per actor, bypassable only for deduplicated retries above)
+            if not self.rate(("help-req", actor_id), 3):
+                return 429, {"error": "rate_limited"}
+            priority = str(data.get("priority", "when_possible"))
+            if priority not in ("urgent", "important", "when_possible", "no_rush", "schedule"):
+                priority = "when_possible"
+            problem = str(data.get("problemCode", "other"))[:64]
+            message = str(data.get("message", ""))[:500]
+            device_id = str(data.get("deviceId", actor_id))[:64]
+            device_name = str(data.get("deviceName", ""))[:80]
+            ttl_sec = int(data.get("ttlSeconds", 86400)) if isinstance(data.get("ttlSeconds", 86400), int) else 86400
+            ttl_sec = max(300, min(7 * 86400, ttl_sec))
+            attachments = data.get("attachments")
+            clean_att = []
+            if isinstance(attachments, list):
+                for att in attachments[:5]:
+                    if isinstance(att, dict):
+                        clean_att.append({
+                            "kind": str(att.get("kind", "file"))[:24],
+                            "name": os.path.basename(str(att.get("name", "adjunto")))[:120],
+                            "size": int(att.get("size", 0)) if isinstance(att.get("size", 0), int) else 0,
+                            "sha256": str(att.get("sha256", ""))[:64],
+                            "expiresAt": int(att.get("expiresAt", now + ttl_sec)) if isinstance(att.get("expiresAt", now + ttl_sec), int) else (now + ttl_sec),
+                            "encrypted": bool(att.get("encrypted", True)),
+                        })
+            tech_info = data.get("techInfo") if isinstance(data.get("techInfo"), dict) and data.get("techInfoAuthorized") is True else {}
+            entry = {
+                "id": f"hr-{secrets.token_hex(8)}",
+                "clientRequestId": client_req_id,
+                "fromAccount": account,
+                "fromActorId": actor_id,
+                "fromName": str(data.get("fromName", self.accounts.get(account, {}).get("name", account)))[:80],
+                "targetAccount": target_account,
+                "deviceId": device_id,
+                "deviceName": device_name,
+                "priority": priority,
+                "problemCode": problem,
+                "message": message,
+                "attachments": clean_att,
+                "techInfo": tech_info,
+                "status": "sent",  # Strictly SENT until recipient explicitly acknowledges receipt
+                "grantsRemoteAccess": False,  # Urgent request NEVER grants remote access automatically
+                "replies": [],
+                "scheduleId": "",
+                "createdAt": now,
+                "updatedAt": now,
+                "expiresAt": now + ttl_sec,
+            }
+            reqs.append(entry)
+            if len(reqs) > 500:
+                del reqs[:-500]
+            self.emit_push_event(
+                target_account,
+                "one_tap_help_request",
+                requestId=entry["id"],
+                fromName=entry["fromName"],
+                priority=priority,
+                problemCode=problem,
+                deviceId=device_id,
+            )
+            self.record_security_audit(account, "one_tap_help_created", requestId=entry["id"], priority=priority, targetAccount=target_account)
+            self.commit()
+            return 200, {"request": entry, "deduplicated": False, "serverTime": now}
+
+        if path == "/help/requests/list":
+            role_filter = str(data.get("direction", "all"))  # sent, received, all
+            prio_filter = str(data.get("priority", ""))
+            status_filter = str(data.get("status", ""))
+            visible = [
+                r for r in reqs
+                if (
+                    (role_filter in ("all", "sent") and r.get("fromAccount") == account)
+                    or (role_filter in ("all", "received") and r.get("targetAccount") == account)
+                )
+                and (not prio_filter or r.get("priority") == prio_filter)
+                and (not status_filter or r.get("status") == status_filter)
+            ]
+            return 200, {"requests": visible[-150:], "serverTime": now}
+
+        req_id = str(data.get("id", ""))
+        entry = next(
+            (r for r in reqs if r.get("id") == req_id and (r.get("fromAccount") == account or r.get("targetAccount") == account)),
+            None,
+        )
+        if entry is None:
+            return 404, {}
+
+        if path == "/help/requests/ack":
+            if entry.get("targetAccount") != account:
+                return 403, {}
+            ack_state = str(data.get("state", "received"))
+            if ack_state not in ("received", "read"):
+                return 400, {}
+            order = {"sent": 1, "received": 2, "read": 3}
+            if order.get(ack_state, 0) > order.get(entry.get("status", ""), 0):
+                entry["status"] = ack_state
+                entry["updatedAt"] = now
+                self.emit_push_event(entry["fromAccount"], "help_request_updated", requestId=req_id, status=ack_state)
+                self.commit()
+            return 200, {"request": entry, "serverTime": now}
+
+        if path == "/help/requests/reply":
+            text = str(data.get("text", "")).strip()[:400]
+            kind = str(data.get("kind", "text"))
+            if kind not in ("text", "quick_reply", "voice"):
+                kind = "text"
+            new_status = str(data.get("status", ""))
+            valid_statuses = ("accepted", "scheduled", "in_progress", "resolved")
+            if text:
+                entry.setdefault("replies", []).append({
+                    "id": f"rep-{secrets.token_hex(6)}",
+                    "fromAccount": account,
+                    "kind": kind,
+                    "text": text,
+                    "ts": now,
+                })
+            if new_status in valid_statuses:
+                entry["status"] = new_status
+            # Optional direct conversion into an Assistance Schedule appointment (never auto-starts!)
+            sched_at = data.get("scheduledAt")
+            if isinstance(sched_at, int) and sched_at > 0:
+                sch_entry = {
+                    "id": f"sch-{secrets.token_hex(6)}",
+                    "deviceId": entry.get("deviceId", ""),
+                    "contact": entry.get("fromName", ""),
+                    "scheduledAt": sched_at,
+                    "reminderMinutes": int(data.get("reminderMinutes", 15)) if isinstance(data.get("reminderMinutes", 15), int) else 15,
+                    "notes": f"Desde solicitud {req_id}: {entry.get('message', '')}"[:300],
+                    "status": "pending",
+                    "autoStart": False,
+                    "createdAt": now,
+                }
+                self.state.setdefault("schedules", {}).setdefault(account, []).append(sch_entry)
+                entry["scheduleId"] = sch_entry["id"]
+                entry["status"] = "scheduled"
+            entry["updatedAt"] = now
+            other = entry["fromAccount"] if account == entry["targetAccount"] else entry["targetAccount"]
+            self.emit_push_event(other, "help_request_updated", requestId=req_id, status=entry["status"], hasReply=bool(text))
+            self.commit()
+            return 200, {"request": entry, "serverTime": now}
+
+        if path == "/help/requests/update":
+            if entry.get("fromAccount") != account:
+                return 403, {}
+            if data.get("cancel") is True:
+                entry["status"] = "cancelled"
+            if isinstance(data.get("priority"), str) and data["priority"] in ("urgent", "important", "when_possible", "no_rush", "schedule"):
+                entry["priority"] = data["priority"]
+            if isinstance(data.get("appendMessage"), str) and data["appendMessage"].strip():
+                extra = data["appendMessage"].strip()[:300]
+                entry["message"] = (entry.get("message", "") + "\n" + extra).strip()[:800]
+            entry["updatedAt"] = now
+            self.emit_push_event(entry["targetAccount"], "help_request_updated", requestId=req_id, status=entry["status"], priority=entry["priority"])
+            self.commit()
+            return 200, {"request": entry, "serverTime": now}
+
+        return 404, {}
 
 
     def manage_accounts(self, path, principal, data):
@@ -1370,8 +2187,10 @@ class Handler(BaseHTTPRequestHandler):
         status = 400
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = 131072 if path in ("/settings/save", "/profiles/sync") else (
-                12000 if path in ("/alerts/publish", "/account-alerts/publish") else 4096
+            limit = 262144 if path == "/screenshots/respond" else (
+                131072 if path in ("/settings/save", "/profiles/sync") else (
+                    12000 if path in ("/alerts/publish", "/account-alerts/publish") else 8192
+                )
             )
             mail = None
             token = self.headers.get("Authorization", "")
@@ -1399,8 +2218,12 @@ class Handler(BaseHTTPRequestHandler):
                             status, payload = self.server.relay.device_session(self.headers.get("Authorization", ""))
                         elif path == "/devices/revoke-sessions":
                             status, payload = self.server.relay.device_revoke_sessions(self.headers.get("Authorization", ""))
+                        elif path == "/devices/emergency-stop":
+                            status, payload = self.server.relay.device_emergency_stop(self.headers.get("Authorization", ""))
                         elif path == "/help/request":
                             status, payload = self.server.relay.help_request(self.headers.get("Authorization", ""), data)
+                        elif path in ("/help/requests/create", "/help/requests/list", "/help/requests/ack", "/help/requests/reply", "/help/requests/update"):
+                            status, payload = self.server.relay.device_one_tap_help(path, self.headers.get("Authorization", ""), data)
                         elif path in ("/account-alerts/key", "/account-alerts/publish", "/account-alerts/poll"):
                             status, payload = self.server.relay.account_alert(
                                 path, self.headers.get("Authorization", ""), data
@@ -1411,7 +2234,18 @@ class Handler(BaseHTTPRequestHandler):
                             "/devices", "/devices/name", "/devices/remove", "/connect", "/disconnect",
                             "/accounts", "/accounts/create", "/accounts/password", "/accounts/status",
                             "/accounts/name", "/accounts/both", "/settings/save", "/settings/load",
-                            "/profiles/sync", "/profiles/load", "/sessions/history", "/sessions/retention"
+                            "/profiles/sync", "/profiles/load", "/sessions/history", "/sessions/retention",
+                            "/emergency/stop", "/security/audit",
+                            "/authorizations/grant", "/authorizations/list", "/authorizations/modify",
+                            "/authorizations/renew", "/authorizations/revoke", "/authorizations/revoke-all",
+                            "/authorizations/forget", "/authorizations/elevate",
+                            "/trust/list", "/trust/update",
+                            "/blacklist/list", "/blacklist/block", "/blacklist/unblock",
+                            "/screenshots/request", "/screenshots/respond", "/screenshots/list",
+                            "/screenshots/view", "/screenshots/delete",
+                            "/schedule/create", "/schedule/list", "/schedule/update",
+                            "/schedule/confirm", "/schedule/cancel",
+                            "/files/offer", "/files/respond", "/files/list", "/files/cancel",
                         ):
                             status, payload = self.server.relay.authenticated(
                                 path, self.headers.get("Authorization", ""), data, geo

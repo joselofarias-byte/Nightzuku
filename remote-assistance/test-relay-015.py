@@ -467,6 +467,212 @@ class Integration(unittest.TestCase):
         with urllib.request.urlopen(f"{base}/jremote/updates/keys.json", timeout=5) as resp:
             self.assertEqual(json.loads(resp.read())["activeKeyId"], "k1")
 
+    def test_advanced_authorizations_blacklist_privacy_screenshots_schedule_files_and_emergency(self):
+        # Enroll primary account (device + operator) and create a second user account for cross-account testing
+        salt = "66" * 16
+        pw = "clave-admin-v0920-1234"
+        self.server.relay.accounts[relay.OPERATOR] = {
+            "role": relay.OPERATOR, "name": "Owner", "enabled": True, "salt": salt,
+            "digest": relay.password_hash(pw, salt),
+        }
+        both = self.call("login", credentials(72, 71, username=relay.OPERATOR, password=pw, name="Owner"))
+        owner_tok = both["permissions"][relay.OPERATOR]["token"]
+        owner_dev_tok = both["permissions"][relay.DEVICE]["presenceToken"]
+        owner_dev_id = both["permissions"][relay.DEVICE]["deviceId"]
+
+        # Create a secondary user "helper01"
+        self.call("accounts/create", {
+            "username": "helper01",
+            "password": "helper-password-1234",
+            "role": "both",
+            "name": "Helper One",
+        }, owner_tok)
+        helper_login = self.call("login", credentials(74, 73, username="helper01", password="helper-password-1234", name="Helper Phone"))
+        helper_tok = helper_login["permissions"][relay.OPERATOR]["token"]
+
+        # 1. Combined authorization: max 2 sessions, 7 days, view_only
+        granted = self.call("authorizations/grant", {
+            "targetUser": "helper01",
+            "targetDeviceId": owner_dev_id,
+            "maxSessions": 2,
+            "durationDays": 7,
+            "capabilities": ["view_only"],
+            "note": "Combined test",
+        }, owner_tok)
+        auth_id = granted["authorization"]["id"]
+        self.assertEqual(granted["authorization"]["maxSessions"], 2)
+        self.assertEqual(granted["authorization"]["capabilities"], ["view_only"])
+
+        # Connect #1 (uses 1 of 2); immediate reconnect within 45s does NOT consume a 2nd session
+        c1 = self.call("connect", {"id": owner_dev_id, "websocket": True}, helper_tok)
+        self.assertEqual(c1["scope"], ["view_only"])
+        self.call("connect", {"id": owner_dev_id, "websocket": True}, helper_tok)
+        listed = self.call("authorizations/list", {}, owner_tok)["authorizations"]
+        rule_now = next(r for r in listed if r["id"] == auth_id)
+        self.assertEqual(rule_now["usedSessions"], 1)
+
+        # Temporary elevation adds app_admin without mutating base capability permanently
+        self.call("authorizations/elevate", {"id": auth_id, "capabilities": ["app_admin"], "durationSeconds": 60}, owner_tok)
+        self.call("disconnect", {}, helper_tok)
+        # New session after disconnect consumes 2nd & final session
+        c2 = self.call("connect", {"id": owner_dev_id, "websocket": True}, helper_tok)
+        self.assertIn("app_admin", c2["scope"])
+        self.assertIn("view_only", c2["scope"])
+        self.call("disconnect", {}, helper_tok)
+        # 3rd session MUST be rejected (authorization exhausted)
+        self.call("connect", {"id": owner_dev_id, "websocket": True}, helper_tok, status=404)
+
+        # Renew +1 session, then test Blacklist enforcement even across pairing code rotation
+        self.call("authorizations/renew", {"id": auth_id, "addSessions": 1}, owner_tok)
+        blk = self.call("blacklist/block", {"targetType": "user", "targetId": "helper01", "reason": "test block"}, owner_tok)
+        self.assertGreaterEqual(blk["revokedAuthorizations"], 1)
+        # Rotate pairing code on owner's device — blacklisted helper01 STILL cannot claim it!
+        pair_code = self.call("pair/new", {"permanent": False}, owner_dev_tok)["code"]
+        self.call("pair/claim", {"code": pair_code}, helper_tok, status=403)
+        # Blacklist persists on disk across Relay reload
+        reloaded = relay.Relay(self.server.relay.config, self.server.relay.directory)
+        self.assertTrue(reloaded.is_blacklisted(relay.OPERATOR, target_user="helper01"))
+        self.call("blacklist/unblock", {"targetId": "helper01"}, owner_tok)
+
+        # 2. Privacy modes: incognito skips sessionHistory, enhanced returns ephemeralAlias + e2eeSupported
+        self.call("sessions/retention", {"purge": True}, owner_tok)
+        incog = self.call("connect", {"id": owner_dev_id, "websocket": True, "privacyMode": "incognito"}, owner_tok)
+        self.assertEqual(incog["privacyMode"], "incognito")
+        self.assertEqual(self.call("sessions/history", {}, owner_tok)["totalSessions"], 0)
+        audit = self.call("security/audit", {}, owner_tok)["events"]
+        self.assertTrue(any(e.get("type") == "incognito_session_started" for e in audit))
+
+        enh = self.call("connect", {
+            "id": owner_dev_id, "websocket": True, "privacyMode": "enhanced",
+            "ephemeralPubKey": relay.base64.b64encode(b"x" * 32).decode(),
+        }, owner_tok)
+        self.assertTrue(enh["ephemeralAlias"].startswith("eph-"))
+        self.assertTrue(enh["e2eeSupported"])
+        self.assertEqual(enh["geo"], {})
+
+        # 3. Screenshot exchange with after_view auto-delete
+        shot = self.call("screenshots/request", {"targetDeviceId": owner_dev_id, "expiryPolicy": "after_view"}, owner_tok)["screenshot"]
+        self.call("screenshots/respond", {"id": shot["id"], "approved": True, "payload": "YWJjZA==", "encrypted": True}, owner_tok)
+        viewed = self.call("screenshots/view", {"id": shot["id"]}, owner_tok)
+        self.assertTrue(viewed["deletedAfterView"])
+        self.assertEqual(viewed["screenshot"]["payload"], "YWJjZA==")
+        self.call("screenshots/view", {"id": shot["id"]}, owner_tok, status=404)
+
+        # 4. Schedule never auto-starts + File transfer offer requires recipient acceptance
+        sch = self.call("schedule/create", {"deviceId": owner_dev_id, "contact": "Mamá", "scheduledAt": int(time.time()) + 3600}, owner_tok)["schedule"]
+        self.assertFalse(sch["autoStart"])
+        self.assertEqual(self.call("schedule/confirm", {"id": sch["id"]}, owner_tok)["schedule"]["status"], "confirmed")
+        ft = self.call("files/offer", {"targetDeviceId": owner_dev_id, "fileName": "../../notas.pdf", "fileSize": 1024, "sha256": "a" * 64}, owner_tok)["transfer"]
+        self.assertEqual(ft["fileName"], "notas.pdf")
+        self.assertTrue(ft["noOverwrite"])
+        self.assertEqual(self.call("files/respond", {"id": ft["id"], "accepted": True}, owner_tok)["transfer"]["status"], "accepted")
+
+        # 5. Emergency Stop terminates sessions, revokes authorizations, invalidates codes
+        self.server.relay.limits.clear()
+        self.call("pair/new", {"permanent": False}, owner_dev_tok)
+        stop = self.call("emergency/stop", {}, owner_tok)
+        self.assertTrue(stop["stopped"])
+        self.assertGreaterEqual(stop["terminatedSessions"], 1)
+        self.assertGreaterEqual(stop["invalidatedCodes"], 1)
+        self.assertFalse(self.call("devices/session", {}, owner_dev_tok)["active"])
+
+        # 6. Cross-account isolation: helper01 cannot see owner's schedules, screenshots or security audit
+        self.assertEqual(self.call("schedule/list", {}, helper_tok)["schedules"], [])
+        self.assertEqual(self.call("security/audit", {}, helper_tok)["events"], [])
+
+    def test_one_tap_assistance_full_lifecycle_dedup_rate_limit_blacklist_and_schedule(self):
+        salt = "77" * 16
+        pw = "clave-admin-onetap-1234"
+        self.server.relay.accounts[relay.OPERATOR] = {
+            "role": relay.OPERATOR, "name": "Hijo", "enabled": True, "salt": salt,
+            "digest": relay.password_hash(pw, salt),
+        }
+        son = self.call("login", credentials(90, 91, username=relay.OPERATOR, password=pw, name="HONOR Hijo"))
+        son_tok = son["permissions"][relay.OPERATOR]["token"]
+
+        self.call("accounts/create", {
+            "username": "mama01", "password": "mama-password-1234", "role": "both", "name": "Mamá",
+        }, son_tok)
+        mom = self.call("login", credentials(92, 93, username="mama01", password="mama-password-1234", name="OPPO de mamá"))
+        mom_dev_tok = mom["permissions"][relay.DEVICE]["presenceToken"]
+        mom_dev_id = mom["permissions"][relay.DEVICE]["deviceId"]
+
+        # 1. Mom sends urgent request using ONLY device token (simulating locked/protected mode!)
+        payload = {
+            "clientRequestId": "cid-mom-fb-001",
+            "targetAccount": relay.OPERATOR,
+            "priority": "urgent",
+            "problemCode": "cannot_open_app",
+            "message": "Hijo, no puedo abrir Facebook",
+            "deviceId": mom_dev_id,
+            "deviceName": "OPPO de mamá",
+            "attachments": [{"kind": "screenshot", "name": "fb.png", "size": 4096, "sha256": "f" * 64, "encrypted": True}],
+            "techInfoAuthorized": True,
+            "techInfo": {"battery": 82, "network": "wifi"},
+        }
+        created = self.call("help/requests/create", payload, mom_dev_tok)
+        req = created["request"]
+        self.assertFalse(created["deduplicated"])
+        self.assertEqual(req["status"], "sent")  # NEVER received before recipient ACK!
+        self.assertFalse(req["grantsRemoteAccess"])  # Urgent NEVER auto-grants remote control!
+        self.assertEqual(req["attachments"][0]["name"], "fb.png")
+
+        # 2. Duplicate retry with same clientRequestId deduplicates cleanly (no duplicate request, no rate limit error)
+        dup = self.call("help/requests/create", payload, mom_dev_tok)
+        self.assertTrue(dup["deduplicated"])
+        self.assertEqual(dup["request"]["id"], req["id"])
+
+        # 3. Rapid spam with new clientRequestId is rate-limited (429)
+        self.call("help/requests/create", {**payload, "clientRequestId": "cid-spam-002"}, mom_dev_tok, status=429)
+
+        # 4. Son receives push event, ACKs receipt -> read -> quick reply -> schedules -> resolves
+        events = json.loads((self.server.relay.directory / "events.json").read_text(encoding="utf-8"))
+        self.assertTrue(any(e.get("type") == "one_tap_help_request" and e.get("requestId") == req["id"] for e in events))
+
+        acked = self.call("help/requests/ack", {"id": req["id"], "state": "received"}, son_tok)["request"]
+        self.assertEqual(acked["status"], "received")
+        read_req = self.call("help/requests/ack", {"id": req["id"], "state": "read"}, son_tok)["request"]
+        self.assertEqual(read_req["status"], "read")
+
+        replied = self.call("help/requests/reply", {
+            "id": req["id"], "kind": "quick_reply", "text": "Ya te atiendo, mamá.", "status": "accepted",
+        }, son_tok)["request"]
+        self.assertEqual(replied["status"], "accepted")
+        self.assertEqual(replied["replies"][0]["text"], "Ya te atiendo, mamá.")
+
+        # Convert directly into Assistance Schedule appointment (autoStart must remain False)
+        sched = self.call("help/requests/reply", {
+            "id": req["id"], "text": "Te ayudo en 15 min", "scheduledAt": int(time.time()) + 900,
+        }, son_tok)["request"]
+        self.assertEqual(sched["status"], "scheduled")
+        self.assertTrue(sched["scheduleId"].startswith("sch-"))
+        schedules = self.call("schedule/list", {}, son_tok)["schedules"]
+        linked = next(s for s in schedules if s["id"] == sched["scheduleId"])
+        self.assertFalse(linked["autoStart"])
+
+        resolved = self.call("help/requests/reply", {"id": req["id"], "text": "Problema solucionado.", "status": "resolved"}, son_tok)["request"]
+        self.assertEqual(resolved["status"], "resolved")
+
+        # 5. Mom can edit priority, append info, and cancel a new request
+        self.server.relay.limits.clear()
+        req2 = self.call("help/requests/create", {
+            "clientRequestId": "cid-mom-002", "targetAccount": relay.OPERATOR,
+            "priority": "no_rush", "problemCode": "slow_phone", "message": "Va lento",
+        }, mom_dev_tok)["request"]
+        upd = self.call("help/requests/update", {"id": req2["id"], "priority": "important", "appendMessage": "Ahora se traba"}, mom_dev_tok)["request"]
+        self.assertEqual(upd["priority"], "important")
+        self.assertIn("Ahora se traba", upd["message"])
+        cancelled = self.call("help/requests/update", {"id": req2["id"], "cancel": True}, mom_dev_tok)["request"]
+        self.assertEqual(cancelled["status"], "cancelled")
+
+        # 6. Blacklisted requester is blocked from sending help requests (403)
+        self.server.relay.limits.clear()
+        self.call("blacklist/block", {"targetType": "user", "targetId": "mama01", "reason": "test"}, son_tok)
+        self.call("help/requests/create", {
+            "clientRequestId": "cid-mom-blocked", "targetAccount": relay.OPERATOR,
+            "priority": "urgent", "message": "Bloqueada",
+        }, mom_dev_tok, status=403)
+
 
 class MailTransport(unittest.TestCase):
     def test_configured_smtp_reuses_sender_and_upgrades_to_tls(self):
