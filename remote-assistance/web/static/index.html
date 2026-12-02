@@ -10,16 +10,20 @@
 <a class="skip-link" href="#main">Ir al contenido</a>
 <header class="mast">
   <a class="wordmark" href="/" aria-label="JolufaSoft Remote, inicio">JolufaSoft <strong>Remote</strong></a>
-  <span class="sub">Control web</span>
+  <span class="sub" data-i18n="subtitle">Control web</span>
+  <select id="lang-select" aria-label="Idioma / Language" style="margin-left:auto">
+    <option value="es">Español</option>
+    <option value="en">English</option>
+  </select>
 </header>
 
 <main id="main" tabindex="-1">
   <section class="login" id="login">
-    <h1>Acceso al control remoto</h1>
+    <h1 data-i18n="loginTitle">Acceso al control remoto</h1>
     <form id="login-form">
-      <label for="code">Código que aparece en la terminal</label>
+      <label for="code" data-i18n="loginCodeLabel">Código que aparece en la terminal</label>
       <input id="code" name="code" type="password" required maxlength="80" autocomplete="off" spellcheck="false">
-      <button class="primary" type="submit">Entrar</button>
+      <button class="primary" type="submit" data-i18n="loginSubmit">Entrar</button>
     </form>
     <p class="feedback" id="login-feedback" role="alert"></p>
   </section>
@@ -41,53 +45,53 @@
     </div>
     <aside class="controls" aria-label="Controles del teléfono">
       <form id="picker" hidden>
-        <label for="phone">Teléfono</label>
+        <label for="phone" data-i18n="phoneLabel">Teléfono</label>
         <select id="phone"></select>
         <div class="utility">
-          <button type="submit" id="connect" class="primary">Conectar</button>
-          <button type="button" id="release" disabled>Desconectar</button>
+          <button type="submit" id="connect" class="primary" data-i18n="connect">Conectar</button>
+          <button type="button" id="release" disabled data-i18n="disconnect">Desconectar</button>
         </div>
         <p class="hint" id="directory" role="status"></p>
       </form>
-      <h2>Navegación</h2>
+      <h2 data-i18n="navigation">Navegación</h2>
       <div class="system-controls">
-        <button data-key="back">Atrás</button>
-        <button data-key="home">Inicio</button>
-        <button data-key="recent">Recientes</button>
+        <button data-key="back" data-i18n="back">Atrás</button>
+        <button data-key="home" data-i18n="home">Inicio</button>
+        <button data-key="recent" data-i18n="recent">Recientes</button>
       </div>
-      <h2>Mando direccional</h2>
+      <h2 data-i18n="dpad">Mando direccional</h2>
       <div class="pad">
         <button data-key="up" aria-label="Arriba">↑</button>
         <button data-key="left" aria-label="Izquierda">←</button>
-        <button data-key="enter" class="primary">Aceptar</button>
+        <button data-key="enter" class="primary" data-i18n="ok">Aceptar</button>
         <button data-key="right" aria-label="Derecha">→</button>
         <button data-key="down" aria-label="Abajo">↓</button>
       </div>
       <div class="utility">
-        <button data-key="wake">Activar pantalla</button>
-        <button id="refresh">Actualizar vista</button>
+        <button data-key="wake" data-i18n="wake">Activar pantalla</button>
+        <button id="refresh" data-i18n="refresh">Actualizar vista</button>
       </div>
       <section class="diagnostics" aria-labelledby="diagnostics-title">
-        <h2 id="diagnostics-title">Conexión</h2>
-        <button type="button" id="diagnose" disabled>Comprobar ADB</button>
+        <h2 id="diagnostics-title" data-i18n="connection">Conexión</h2>
+        <button type="button" id="diagnose" disabled data-i18n="checkAdb">Comprobar ADB</button>
         <p class="hint" id="diagnosis" role="status"></p>
       </section>
       <section class="diagnostics" aria-labelledby="apps-title">
-        <h2 id="apps-title">Aplicaciones</h2>
-        <button id="apps-toggle" type="button" aria-controls="apps" aria-expanded="false" disabled>Ver aplicaciones</button>
+        <h2 id="apps-title" data-i18n="appsTitle">Aplicaciones</h2>
+        <button id="apps-toggle" type="button" aria-controls="apps" aria-expanded="false" disabled data-i18n="showApps">Ver aplicaciones</button>
         <div id="apps" class="apps" hidden>
-          <label for="app-category">Tipo de aplicación</label>
+          <label for="app-category" data-i18n="appType">Tipo de aplicación</label>
           <select id="app-category">
-            <option value="installed">De terceros</option>
-            <option value="system">Del sistema</option>
+            <option value="installed" data-i18n="thirdParty">De terceros</option>
+            <option value="system" data-i18n="systemApps">Del sistema</option>
           </select>
-          <label for="app-filter">Buscar por paquete</label>
+          <label for="app-filter" data-i18n="appFilter">Buscar por paquete</label>
           <input id="app-filter" type="search" autocomplete="off" maxlength="150">
           <p id="apps-status" class="hint" role="status"></p>
           <ul id="apps-list" aria-label="Paquetes del teléfono"></ul>
           <div class="utility" id="apps-pages" hidden>
-            <button type="button" id="apps-prev">Anterior</button>
-            <button type="button" id="apps-next">Siguiente</button>
+            <button type="button" id="apps-prev" data-i18n="prev">Anterior</button>
+            <button type="button" id="apps-next" data-i18n="next">Siguiente</button>
           </div>
         </div>
       </section>

@@ -1,5 +1,43 @@
 "use strict";
 
+const I18N = {
+  es: {
+    subtitle: "Control web", loginTitle: "Acceso al control remoto", loginCodeLabel: "Código que aparece en la terminal",
+    loginSubmit: "Entrar", phoneLabel: "Teléfono", connect: "Conectar", disconnect: "Desconectar",
+    navigation: "Navegación", back: "Atrás", home: "Inicio", recent: "Recientes", dpad: "Mando direccional",
+    ok: "Aceptar", wake: "Activar pantalla", refresh: "Actualizar vista", connection: "Conexión",
+    checkAdb: "Comprobar ADB", appsTitle: "Aplicaciones", showApps: "Ver aplicaciones", hideApps: "Ocultar aplicaciones",
+    appType: "Tipo de aplicación", thirdParty: "De terceros", systemApps: "Del sistema",
+    appFilter: "Buscar por paquete", prev: "Anterior", next: "Siguiente",
+  },
+  en: {
+    subtitle: "Web control", loginTitle: "Remote control access", loginCodeLabel: "Code shown in terminal",
+    loginSubmit: "Sign in", phoneLabel: "Phone", connect: "Connect", disconnect: "Disconnect",
+    navigation: "Navigation", back: "Back", home: "Home", recent: "Recents", dpad: "Directional pad",
+    ok: "OK", wake: "Wake screen", refresh: "Refresh view", connection: "Connection",
+    checkAdb: "Check ADB", appsTitle: "Applications", showApps: "Show applications", hideApps: "Hide applications",
+    appType: "Application type", thirdParty: "Third-party", systemApps: "System",
+    appFilter: "Filter by package", prev: "Previous", next: "Next",
+  },
+};
+let currentLang = (localStorage.getItem("jremote_lang") === "en") ? "en" : "es";
+function applyPanelLanguage(lang) {
+  currentLang = lang === "en" ? "en" : "es";
+  localStorage.setItem("jremote_lang", currentLang);
+  document.documentElement.lang = currentLang;
+  const dict = I18N[currentLang];
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.getAttribute("data-i18n");
+    if (dict[key]) el.textContent = dict[key];
+  });
+}
+const langSelect = document.getElementById("lang-select");
+if (langSelect) {
+  langSelect.value = currentLang;
+  langSelect.addEventListener("change", () => applyPanelLanguage(langSelect.value));
+}
+applyPanelLanguage(currentLang);
+
 const $ = (id) => document.getElementById(id);
 const login = $("login");
 const workspace = $("workspace");

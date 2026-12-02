@@ -56,6 +56,14 @@ class WebPanelTests(unittest.TestCase):
             targets.disconnect()
             req.assert_called_once_with("remoto.jolufasoft.com", "disconnect", {}, "tok")
 
+    def test_web_panel_static_assets_support_spanish_and_english(self):
+        html = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+        js = (Path(__file__).parent / "static" / "panel.js").read_text(encoding="utf-8")
+        self.assertIn('id="lang-select"', html)
+        self.assertIn('data-i18n="connect"', html)
+        self.assertIn("applyPanelLanguage", js)
+        self.assertIn("Remote control access", js)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

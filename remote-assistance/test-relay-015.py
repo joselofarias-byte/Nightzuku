@@ -298,7 +298,7 @@ class Integration(unittest.TestCase):
             (state_dir / "state.json").write_text(json.dumps(legacy_state))
             config = {"ssh": {"host": "test.example", "port": 2223, "fingerprint": "SHA256:" + "A" * 43}, "users": {}}
             migrated = relay.Relay(config, state_dir)
-            self.assertEqual(migrated.state["schemaVersion"], 2)
+            self.assertEqual(migrated.state["schemaVersion"], 3)
             self.assertIn("legacy-dev", migrated.state["devices"])
             self.assertEqual(migrated.state["devices"]["legacy-dev"]["account"], relay.DEVICE)
             self.assertEqual(migrated.state["operators"]["legacy-op"]["account"], relay.OPERATOR)
@@ -389,6 +389,83 @@ class Integration(unittest.TestCase):
         # Disabling account must revoke activeSession immediately
         self.call("accounts/status", {"username": "hija", "enabled": False}, admin_token)
         self.assertTrue(self.server.relay.state["devices"][dev_id]["activeSession"]["revoked"])
+
+    def test_geo_help_request_push_auth_history_and_profiles(self):
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        # 1. GET /jremote/geo extracts approximate proxy headers (never GPS)
+        req = urllib.request.Request(
+            f"{base}/jremote/geo",
+            headers={"CF-Connecting-IP": "198.51.100.7", "CF-IPCountry": "AR", "CF-IPCity": "Buenos Aires"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            geo = json.loads(resp.read())
+            self.assertEqual(geo["ip"], "198.51.100.7")
+            self.assertEqual(geo["country"], "AR")
+            self.assertEqual(geo["city"], "Buenos Aires")
+            self.assertTrue(geo["approximate"])
+            self.assertEqual(geo["source"], "ip_geolocation")
+
+        # 2. Help request emits push event and WSS events authenticator authorizes operator & device
+        operator = self.email("family@test.example", 80, 81)
+        dev_id = relay.public_key(key(80))[1]
+        # Retrieve presence token from state (login returns it on device grant; test via operator/device session)
+        dev_tok = None
+        # Re-verify via login using admin account to get both tokens directly
+        salt = "55" * 16
+        pw = "clave-admin-geo-1234"
+        self.server.relay.accounts[relay.OPERATOR] = {
+            "role": relay.OPERATOR, "name": "Admin", "enabled": True, "salt": salt,
+            "digest": relay.password_hash(pw, salt),
+        }
+        logged = self.call("login", credentials(82, 83, username=relay.OPERATOR, password=pw, name="HONOR 200"))
+        op_tok = logged["permissions"][relay.OPERATOR]["token"]
+        dev_tok = logged["permissions"][relay.DEVICE]["presenceToken"]
+        dev_id = logged["permissions"][relay.DEVICE]["deviceId"]
+        self.assertIsNotNone(wss.authenticated_events({"Authorization": f"Bearer {op_tok}", "X-Jremote-Role": "operator"}))
+        self.assertIsNotNone(wss.authenticated_events({"Authorization": f"Bearer {dev_tok}", "X-Jremote-Role": "device"}))
+
+        help_res = self.call("help/request", {"message": "Necesito ayuda"}, dev_tok)
+        self.assertTrue(help_res["notified"])
+        events = json.loads((self.server.relay.directory / "events.json").read_text(encoding="utf-8"))
+        self.assertTrue(any(e.get("type") == "help_request" and e.get("deviceId") == dev_id for e in events))
+
+        # 3. Session history deduplicates rapid automatic reconnects & tracks retention/purge
+        self.call("connect", {"id": dev_id, "websocket": True, "clientVersion": "0.9.20-beta", "clientOs": "Android 16"}, op_tok)
+        self.call("connect", {"id": dev_id, "websocket": True, "clientVersion": "0.9.20-beta", "clientOs": "Android 16"}, op_tok)
+        stats = self.call("sessions/history", {}, op_tok)
+        self.assertEqual(stats["totalSessions"], 1)
+        self.assertEqual(stats["history"][0]["reconnectCount"], 1)
+        self.call("disconnect", {}, op_tok)
+        stats_after = self.call("sessions/history", {}, op_tok)
+        self.assertEqual(stats_after["successfulSessions"], 1)
+        self.call("sessions/retention", {"retentionDays": 30, "purge": True}, op_tok)
+        self.assertEqual(self.call("sessions/history", {}, op_tok)["totalSessions"], 0)
+
+        # 4. Visual profile sync & load
+        self.call("profiles/sync", {"profile": {"theme": "high_contrast", "accent": "#1E88E5"}}, op_tok)
+        loaded = self.call("profiles/load", {}, op_tok)
+        self.assertEqual(loaded["profile"]["theme"], "high_contrast")
+
+    def test_expired_update_manifest_is_rejected_and_keys_served(self):
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        updates_dir = self.server.relay.directory / "updates"
+        updates_dir.mkdir(exist_ok=True)
+        expired_manifest = {
+            "version": "0.9.20-beta",
+            "versionCode": 31,
+            "minSdk": 26,
+            "sha256": "b" * 64,
+            "apkUrl": "https://remoto.jolufasoft.com/downloads/JolufaSoft-Remote-0.9.20-beta.apk",
+            "certSha256": relay.PERMANENT_CERT_SHA256,
+            "expiresAt": int(time.time()) - 60,
+        }
+        (updates_dir / "latest.json").write_text(json.dumps(expired_manifest), encoding="utf-8")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"{base}/jremote/updates/latest.json", timeout=5)
+        self.assertEqual(ctx.exception.code, 503)
+        (updates_dir / "keys.json").write_text(json.dumps({"activeKeyId": "k1", "keys": {"k1": "pub"}}), encoding="utf-8")
+        with urllib.request.urlopen(f"{base}/jremote/updates/keys.json", timeout=5) as resp:
+            self.assertEqual(json.loads(resp.read())["activeKeyId"], "k1")
 
 
 class MailTransport(unittest.TestCase):

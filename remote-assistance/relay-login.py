@@ -32,9 +32,37 @@ HEARTBEAT_STATUSES = (
 HEARTBEAT_UNSTABLE_SECONDS = 60
 HEARTBEAT_OFFLINE_SECONDS = 90
 GUEST = "paired-guest"
-RELAY_VERSION = "0.9.19-beta"
+RELAY_VERSION = "0.9.20-beta"
 PERMANENT_CERT_SHA256 = "2543ca33493683c767852a2bd82f5dd9a53a4950ec5eed2b4727da080faaefa4"
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+COUNTRY_CODE = re.compile(r"[A-Z]{2}")
+MAX_HISTORY_RECORDS = 1000
+MAX_PUSH_EVENTS = 128
+
+
+def extract_geo(headers, address):
+    """Extract approximate IP geolocation metadata from reverse-proxy headers (never GPS)."""
+    ip = ""
+    if headers is not None:
+        cf_ip = (headers.get("CF-Connecting-IP") or "").strip()
+        xff = (headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        ip = cf_ip or xff or (address or "")
+    else:
+        ip = address or ""
+    ip = ip[:64]
+    country = (headers.get("CF-IPCountry") or "").strip().upper() if headers is not None else ""
+    if not COUNTRY_CODE.fullmatch(country) or country in ("XX", "T1"):
+        country = ""
+    city = optional_short_label((headers.get("CF-IPCity") or "") if headers is not None else "")
+    isp = optional_short_label((headers.get("CF-ISP") or headers.get("CF-ASN") or "") if headers is not None else "")
+    return {
+        "ip": ip,
+        "country": country,
+        "city": city,
+        "isp": isp,
+        "approximate": True,
+        "source": "ip_geolocation",
+    }
 
 
 def optional_install_id(value):
@@ -102,9 +130,12 @@ class Relay:
         self.directory = directory
         self.path = directory / "state.json"
         self.state = json.loads(self.path.read_text()) if self.path.exists() else {"devices": {}, "operators": {}}
-        self.state.setdefault("schemaVersion", 2)
+        self.state["schemaVersion"] = max(int(self.state.get("schemaVersion", 2)), 3)
         self.state.setdefault("devices", {})
         self.state.setdefault("operators", {})
+        self.state.setdefault("sessionHistory", [])
+        self.state.setdefault("visualProfiles", {})
+        self.state.setdefault("retentionDays", 90)
         self.accounts = self.state.setdefault("accounts", {})
         for username, entry in config["users"].items():
             self.accounts.setdefault(username, {**entry, "role": username, "enabled": True})
@@ -120,8 +151,147 @@ class Relay:
         self.alerts = {}
         self.presence_path = directory / "presence.json"
         self.presence = json.loads(self.presence_path.read_text()) if self.presence_path.exists() else {}
+        self.events_path = directory / "events.json"
+        self.events = json.loads(self.events_path.read_text()) if self.events_path.exists() else []
+        self.event_seq = max((int(ev.get("seq", 0)) for ev in self.events if isinstance(ev, dict)), default=0)
         self.last_presence_save = 0.0
         self.commit()
+
+    def emit_push_event(self, account, event_type, **fields):
+        if not account or account == GUEST and event_type != "session_revoked":
+            return
+        self.event_seq += 1
+        entry = {"seq": self.event_seq, "account": account, "type": event_type, "ts": int(time.time()), **fields}
+        self.events.append(entry)
+        if len(self.events) > MAX_PUSH_EVENTS:
+            self.events = self.events[-MAX_PUSH_EVENTS:]
+        atomic(self.events_path, json.dumps(self.events, ensure_ascii=False))
+
+    def prune_history(self):
+        days = int(self.state.get("retentionDays", 90))
+        cutoff = int(time.time()) - max(1, days) * 86400
+        history = self.state.setdefault("sessionHistory", [])
+        history[:] = [row for row in history if int(row.get("startedAt", 0)) >= cutoff][-MAX_HISTORY_RECORDS:]
+
+    def record_session_start(self, session_id, device_id, operator_id, operator, device, scope, geo, data):
+        self.prune_history()
+        history = self.state.setdefault("sessionHistory", [])
+        now = int(time.time())
+        # Automatic reconnect within 45s of same operator/device increments reconnectCount instead of new session.
+        for existing in reversed(history[-10:]):
+            if (
+                existing.get("deviceId") == device_id
+                and existing.get("operatorId") == operator_id
+                and existing.get("outcome") == "active"
+                and now - int(existing.get("lastUpdatedAt", existing.get("startedAt", 0))) <= 45
+            ):
+                existing["reconnectCount"] = int(existing.get("reconnectCount", 0)) + 1
+                existing["sessionId"] = session_id
+                existing["lastUpdatedAt"] = now
+                return
+        history.append({
+            "sessionId": session_id,
+            "deviceId": device_id,
+            "deviceName": device.get("displayName", device.get("name", device_id[:12])),
+            "operatorId": operator_id,
+            "operatorName": operator.get("name", operator["account"]),
+            "account": device["account"],
+            "operatorAccount": operator["account"],
+            "startedAt": now,
+            "lastUpdatedAt": now,
+            "endedAt": 0,
+            "durationSec": 0,
+            "outcome": "active",
+            "endReason": "",
+            "reconnectCount": 0,
+            "capabilities": list(scope),
+            "transport": optional_short_label(data.get("transport")) or ("wss_relay" if data.get("websocket") else "tailnet"),
+            "clientVersion": optional_version(data.get("clientVersion")),
+            "clientOs": optional_short_label(data.get("clientOs")),
+            "geo": geo or {},
+        })
+        if len(history) > MAX_HISTORY_RECORDS:
+            del history[:-MAX_HISTORY_RECORDS]
+
+    def close_session_history(self, session_id, reason="ended", outcome="completed"):
+        now = int(time.time())
+        for row in reversed(self.state.setdefault("sessionHistory", [])):
+            if row.get("sessionId") == session_id and row.get("outcome") == "active":
+                row["endedAt"] = now
+                row["lastUpdatedAt"] = now
+                row["durationSec"] = max(0, now - int(row.get("startedAt", now)))
+                row["outcome"] = outcome
+                row["endReason"] = reason
+                break
+
+    def record_rejected_attempt(self, device_id, operator_id, operator, reason, geo):
+        self.prune_history()
+        now = int(time.time())
+        self.state.setdefault("sessionHistory", []).append({
+            "sessionId": f"rej-{secrets.token_hex(6)}",
+            "deviceId": str(device_id or "")[:64],
+            "deviceName": self.state["devices"].get(device_id, {}).get("name", ""),
+            "operatorId": operator_id,
+            "operatorName": operator.get("name", operator["account"]),
+            "account": operator["account"],
+            "operatorAccount": operator["account"],
+            "startedAt": now,
+            "lastUpdatedAt": now,
+            "endedAt": now,
+            "durationSec": 0,
+            "outcome": "rejected",
+            "endReason": reason,
+            "reconnectCount": 0,
+            "capabilities": [],
+            "transport": "relay",
+            "geo": geo or {},
+        })
+
+    def session_stats(self, username, include_ip=True):
+        self.prune_history()
+        now = int(time.time())
+        rows = [
+            row for row in self.state.get("sessionHistory", [])
+            if row.get("account") == username or row.get("operatorAccount") == username
+        ]
+        sanitized = []
+        for row in rows:
+            item = dict(row)
+            if not include_ip and isinstance(item.get("geo"), dict):
+                item["geo"] = {k: v for k, v in item["geo"].items() if k != "ip"}
+            sanitized.append(item)
+        total = len(sanitized)
+        successful = sum(1 for r in sanitized if r.get("outcome") in ("completed", "active"))
+        failed = sum(1 for r in sanitized if r.get("outcome") == "failed")
+        rejected = sum(1 for r in sanitized if r.get("outcome") == "rejected")
+        durations = [
+            max(0, (now - int(r["startedAt"])) if r.get("outcome") == "active" else int(r.get("durationSec", 0)))
+            for r in sanitized if r.get("outcome") in ("completed", "active")
+        ]
+        total_dur = sum(durations)
+        avg_dur = (total_dur // len(durations)) if durations else 0
+        longest = max(durations, default=0)
+        starts = [int(r.get("startedAt", 0)) for r in sanitized if int(r.get("startedAt", 0)) > 0]
+        day_cut = now - 86400
+        week_cut = now - 7 * 86400
+        month_cut = now - 30 * 86400
+        return {
+            "firstConnection": min(starts, default=0),
+            "lastConnection": max(starts, default=0),
+            "totalSessions": total,
+            "successfulSessions": successful,
+            "failedSessions": failed,
+            "rejectedAttempts": rejected,
+            "totalDurationSec": total_dur,
+            "averageDurationSec": avg_dur,
+            "longestDurationSec": longest,
+            "daySessions": sum(1 for r in sanitized if int(r.get("startedAt", 0)) >= day_cut),
+            "weekSessions": sum(1 for r in sanitized if int(r.get("startedAt", 0)) >= week_cut),
+            "monthSessions": sum(1 for r in sanitized if int(r.get("startedAt", 0)) >= month_cut),
+            "retentionDays": int(self.state.get("retentionDays", 90)),
+            "history": sanitized[-200:],
+            "serverTime": now,
+        }
 
     def commit(self):
         devices = self.state["devices"]
@@ -275,9 +445,12 @@ class Relay:
             "transportReady": bool(last.get("transportReady", reported_status in ("ready", "session"))),
             "sessionActive": bool(last.get("sessionActive", reported_status == "session")),
             "serviceRunning": bool(last.get("serviceRunning", reported_status in ("ready", "session", "connecting", "adb"))),
+            "geo": last.get("geo", {}),
+            "connectionType": last.get("connectionType", ""),
+            "osVersion": last.get("osVersion", ""),
         }
 
-    def heartbeat(self, token, data):
+    def heartbeat(self, token, data, geo=None):
         if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", token):
             return 403, {}
         status = data.get("status")
@@ -296,6 +469,8 @@ class Relay:
         transport_ready = data.get("transportReady")
         session_active = bool(data.get("sessionActive", status == "session"))
         service_running = bool(data.get("serviceRunning", status in ("ready", "session", "connecting", "adb")))
+        conn_type = optional_short_label(data.get("connectionType")) or previous.get("connectionType", "")
+        os_ver = optional_short_label(data.get("osVersion")) or previous.get("osVersion", "")
         if status in ("ready", "session"):
             if adb_ready is False:
                 status = "adb"
@@ -307,6 +482,7 @@ class Relay:
                 status = "session"
         adb_flag = status in ("ready", "session") if adb_ready is None else bool(adb_ready)
         transport_flag = status in ("ready", "session") if transport_ready is None else bool(transport_ready)
+        effective_geo = geo if isinstance(geo, dict) and geo.get("ip") else previous.get("geo", {})
         self.presence[identity] = {
             "status": status,
             "lastSeen": int(time.time()),
@@ -316,8 +492,14 @@ class Relay:
             "transportReady": transport_flag,
             "sessionActive": session_active,
             "serviceRunning": service_running,
+            "geo": effective_geo,
+            "connectionType": conn_type,
+            "osVersion": os_ver,
         }
         now = time.monotonic()
+        if status != previous.get("status"):
+            acct = self.state["devices"][identity].get("account", "")
+            self.emit_push_event(acct, "presence_changed", deviceId=identity, status=status, adbReady=adb_flag)
         if (
             status != previous.get("status")
             or reported != previous.get("version")
@@ -680,7 +862,28 @@ class Relay:
         if key is None:
             return 404, {}
         channel = hashlib.sha256(("jremote-account-alerts-v1:" + key).encode()).digest()
-        return self.alert_queue(channel, path.endswith("/poll"), data)
+        status_code, resp = self.alert_queue(channel, path.endswith("/poll"), data)
+        if status_code == 200 and path.endswith("/publish"):
+            self.emit_push_event(username, "account_alert", eventId=str(data.get("id", ""))[:32])
+        return status_code, resp
+
+    def help_request(self, token, data):
+        identity = self.device_identity(token)
+        if identity is None:
+            return 403, {}
+        device = self.state["devices"][identity]
+        account = device["account"]
+        if not self.rate(("help-req", identity), 10):
+            return 429, {}
+        note = optional_short_label(data.get("message")) or "Solicitud de ayuda"
+        self.emit_push_event(
+            account,
+            "help_request",
+            deviceId=identity,
+            deviceName=device.get("displayName", device.get("name", "Dispositivo")),
+            message=note,
+        )
+        return 200, {"notified": True, "serverTime": int(time.time())}
 
     def alert(self, path, token, data):
         # The capability is independent of login and ADB. It is derived from the
@@ -713,7 +916,7 @@ class Relay:
         if channel not in self.alerts and len(self.alerts) >= 256:
             return 429, {}
         records = self.alerts.setdefault(channel, {})
-        if len(records) >= 16 and event_id not in records:
+        if len(records) >= 32 and event_id not in records:
             return 429, {}
         records.setdefault(event_id, (now + 180, box))
         return 200, {}
@@ -726,7 +929,7 @@ class Relay:
                      if hmac.compare_digest(digest, rec["token"])
                      and self.accounts.get(rec["account"], {}).get("enabled")), None)
 
-    def authenticated(self, path, token, data):
+    def authenticated(self, path, token, data, geo=None):
         matched = self.operator_identity(token)
         if matched is None:
             return 401, {}
@@ -742,6 +945,34 @@ class Relay:
             backups[username] = config
             self.commit()
             return 200, {}
+        if path == "/profiles/load":
+            return 200, {"profile": self.state.setdefault("visualProfiles", {}).get(operator["account"], {})}
+        if path == "/profiles/sync":
+            prof = data.get("profile")
+            if not isinstance(prof, dict) or len(json.dumps(prof, ensure_ascii=False).encode()) > 32768:
+                return 400, {}
+            self.state.setdefault("visualProfiles", {})[operator["account"]] = prof
+            self.commit()
+            return 200, {"saved": True}
+        if path == "/sessions/history":
+            return 200, self.session_stats(operator["account"], include_ip=True)
+        if path == "/sessions/retention":
+            days = data.get("retentionDays")
+            purge = data.get("purge") is True
+            if days is not None:
+                if type(days) is not int or not 1 <= days <= 3650:
+                    return 400, {}
+                self.state["retentionDays"] = days
+            if purge:
+                acct = operator["account"]
+                self.state["sessionHistory"] = [
+                    r for r in self.state.get("sessionHistory", [])
+                    if r.get("account") != acct and r.get("operatorAccount") != acct
+                ]
+            else:
+                self.prune_history()
+            self.commit()
+            return 200, {"retentionDays": int(self.state.get("retentionDays", 90)), "purged": purge}
         if path.startswith("/accounts"):
             return self.manage_accounts(path, operator["account"], data)
         if path == "/devices/name":
@@ -806,21 +1037,27 @@ class Relay:
             port = operator.pop("port", None)
             conn_id = operator.pop("connection", None)
             if port is not None or conn_id is not None:
-                for dev in self.state["devices"].values():
+                for dev_id, dev in self.state["devices"].items():
                     sess = dev.get("activeSession")
                     if isinstance(sess, dict) and (
                         (conn_id and sess.get("sessionId") == conn_id)
                         or (port is not None and dev.get("port") == port and sess.get("operatorId") == identity)
                     ):
+                        self.close_session_history(sess.get("sessionId", ""), reason="operator_disconnect", outcome="completed")
                         sess["revoked"] = True
                         sess["expiresAt"] = 0
+                        self.emit_push_event(dev["account"], "session_revoked", deviceId=dev_id, sessionId=sess.get("sessionId", ""))
                 self.commit()
             return 200, {"disconnected": True}
         target = data.get("id")
         if not self.can_connect(identity, operator, target):
+            self.record_rejected_attempt(target, identity, operator, "unauthorized_or_not_found", geo)
+            self.commit()
             return 404, {}
         grant = self.grant(identity, operator, target)
         if grant and self.state["devices"][target]["account"] != operator["account"] and data.get("websocket") is not True:
+            self.record_rejected_attempt(target, identity, operator, "websocket_required", geo)
+            self.commit()
             return 400, {}
         if grant and grant.get("password"):
             password = data.get("password", "")
@@ -829,6 +1066,8 @@ class Relay:
             if not isinstance(password, str) or not 12 <= len(password) <= 128 or not hmac.compare_digest(
                 password_hash(password, grant["salt"]), grant["password"]
             ):
+                self.record_rejected_attempt(target, identity, operator, "invalid_access_password", geo)
+                self.commit()
                 return 403, {}
         device = self.state["devices"][target]
         now = int(time.time())
@@ -850,8 +1089,9 @@ class Relay:
         operator["port"] = device["port"]
         operator["wssOnly"] = bool(grant and not same_account)
         operator["connection"] = session_id
+        self.record_session_start(session_id, target, identity, operator, device, scope, geo, data)
         self.commit()
-        return 200, {**self.settings(device["port"]), "sessionId": session_id, "expiresAt": expires_at, "scope": scope}
+        return 200, {**self.settings(device["port"]), "sessionId": session_id, "expiresAt": expires_at, "scope": scope, "geo": geo or {}}
 
     def device_session(self, token):
         identity = self.device_identity(token)
@@ -874,9 +1114,10 @@ class Relay:
         return 200, {
             "ok": True,
             "version": RELAY_VERSION,
-            "schemaVersion": self.state.get("schemaVersion", 2),
+            "schemaVersion": self.state.get("schemaVersion", 3),
             "sessionGrants": True,
             "updatesChannel": True,
+            "pushSignaling": True,
             "serverTime": int(time.time()),
         }
 
@@ -896,6 +1137,14 @@ class Relay:
         sha256 = str(data.get("sha256", "")).lower()
         apk_url = data.get("apkUrl", "")
         cert_sha256 = str(data.get("certSha256", "")).lower()
+        expires_at = data.get("expiresAt")
+        if expires_at is not None:
+            try:
+                exp_ts = int(expires_at)
+                if exp_ts <= int(time.time()):
+                    return 503, {"available": False, "reason": "manifest_expired"}
+            except (TypeError, ValueError):
+                return 503, {"available": False, "reason": "invalid_manifest_expiry"}
         if (
             not isinstance(version, str) or not APP_VERSION.fullmatch(version)
             or type(version_code) is not int or version_code <= 0
@@ -906,14 +1155,36 @@ class Relay:
             return 503, {"available": False, "reason": "manifest_validation_failed"}
         return 200, data
 
+    def updates_keys(self):
+        keys_path = self.directory / "updates" / "keys.json"
+        if not keys_path.is_file():
+            return 404, {"available": False}
+        try:
+            data = json.loads(keys_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 503, {"available": False}
+        return (200, data) if isinstance(data, dict) else (503, {"available": False})
+
+    def security_reputation(self):
+        rep_path = self.directory / "security" / "reputation.json"
+        if not rep_path.is_file():
+            return 404, {"available": False}
+        try:
+            data = json.loads(rep_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 503, {"available": False}
+        return (200, data) if isinstance(data, dict) else (503, {"available": False})
+
     def revoke_device_sessions(self, identity):
         device = self.state["devices"].get(identity)
         if device is None:
             return
         session = device.get("activeSession")
         if isinstance(session, dict):
+            self.close_session_history(session.get("sessionId", ""), reason="device_revoked", outcome="completed")
             session["revoked"] = True
             session["expiresAt"] = 0
+            self.emit_push_event(device["account"], "session_revoked", deviceId=identity, sessionId=session.get("sessionId", ""))
         port = device.get("port")
         for op in self.state["operators"].values():
             if op.get("port") == port:
@@ -1080,8 +1351,15 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.state_lock:
             if path == "/health":
                 status, payload = self.server.relay.health()
+            elif path == "/geo":
+                geo = extract_geo(self.headers, self.client_address[0])
+                status, payload = 200, {**geo, "serverTime": int(time.time())}
             elif path == "/updates/latest.json":
                 status, payload = self.server.relay.updates_manifest()
+            elif path == "/updates/keys.json":
+                status, payload = self.server.relay.updates_keys()
+            elif path == "/security/reputation.json":
+                status, payload = self.server.relay.security_reputation()
             else:
                 status, payload = 404, {}
         self._send_json(status, payload)
@@ -1092,12 +1370,13 @@ class Handler(BaseHTTPRequestHandler):
         status = 400
         try:
             size = int(self.headers.get("Content-Length", 0))
-            limit = 131072 if path == "/settings/save" else (
+            limit = 131072 if path in ("/settings/save", "/profiles/sync") else (
                 12000 if path in ("/alerts/publish", "/account-alerts/publish") else 4096
             )
             mail = None
             token = self.headers.get("Authorization", "")
             address = self.client_address[0]
+            geo = extract_geo(self.headers, address)
             if 0 < size <= limit:
                 data = json.loads(self.rfile.read(size))
                 if isinstance(data, dict):
@@ -1115,11 +1394,13 @@ class Handler(BaseHTTPRequestHandler):
                         elif path == "/devices/inventory":
                             status, payload = self.server.relay.device_inventory(self.headers.get("Authorization", ""))
                         elif path == "/devices/heartbeat":
-                            status, payload = self.server.relay.heartbeat(self.headers.get("Authorization", ""), data)
+                            status, payload = self.server.relay.heartbeat(self.headers.get("Authorization", ""), data, geo)
                         elif path == "/devices/session":
                             status, payload = self.server.relay.device_session(self.headers.get("Authorization", ""))
                         elif path == "/devices/revoke-sessions":
                             status, payload = self.server.relay.device_revoke_sessions(self.headers.get("Authorization", ""))
+                        elif path == "/help/request":
+                            status, payload = self.server.relay.help_request(self.headers.get("Authorization", ""), data)
                         elif path in ("/account-alerts/key", "/account-alerts/publish", "/account-alerts/poll"):
                             status, payload = self.server.relay.account_alert(
                                 path, self.headers.get("Authorization", ""), data
@@ -1129,10 +1410,11 @@ class Handler(BaseHTTPRequestHandler):
                         elif path in (
                             "/devices", "/devices/name", "/devices/remove", "/connect", "/disconnect",
                             "/accounts", "/accounts/create", "/accounts/password", "/accounts/status",
-                            "/accounts/name", "/accounts/both", "/settings/save", "/settings/load"
+                            "/accounts/name", "/accounts/both", "/settings/save", "/settings/load",
+                            "/profiles/sync", "/profiles/load", "/sessions/history", "/sessions/retention"
                         ):
                             status, payload = self.server.relay.authenticated(
-                                path, self.headers.get("Authorization", ""), data
+                                path, self.headers.get("Authorization", ""), data, geo
                             )
                         else:
                             status = 404

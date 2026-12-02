@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""An authenticated WebSocket transport for the dedicated, loopback-only SSH listener."""
+"""Authenticated WebSocket transport for SSH tunneling (/jremote/tunnel) and push signaling (/jremote/events)."""
 import asyncio
 import hashlib
 import hmac
@@ -18,7 +18,13 @@ STATE = Path("/var/lib/jremote-login/state.json")
 SSH_HOST, SSH_PORT = "127.0.0.1", 2223
 PORT = 17667
 PATH = "/jremote/tunnel"
+EVENTS_PATH = "/jremote/events"
 ACTIVE = Counter()
+EVENT_SUBSCRIBERS = Counter()
+
+
+def events_file():
+    return STATE.with_name("events.json")
 
 
 def authenticated(headers):
@@ -68,12 +74,48 @@ def authenticated(headers):
     return None
 
 
-async def accept(path, headers):
-    if path != PATH:
-        return HTTPStatus.NOT_FOUND, [], b""
-    if not authenticated(headers):
-        return HTTPStatus.UNAUTHORIZED, [], b""
+def authenticated_events(headers):
+    """Authenticate an operator or device for the push signaling stream (/jremote/events)."""
+    try:
+        token = headers.get("Authorization", "")
+        role = headers.get("X-Jremote-Role", "")
+    except (ValueError, MultipleValuesError):
+        return None
+    if not token.startswith("Bearer ") or len(token) != 50 or role not in ("operator", "device"):
+        return None
+    digest = hashlib.sha256(token[7:].encode()).hexdigest()
+    try:
+        state = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return None
+    accounts = state.get("accounts", {})
+    if role == "operator":
+        for identity, rec in state.get("operators", {}).items():
+            if hmac.compare_digest(digest, rec.get("token", "")) and accounts.get(rec["account"], {}).get("enabled"):
+                return role, identity, rec["account"]
+    else:
+        for identity, rec in state.get("devices", {}).items():
+            caps = (rec.get("presenceToken", ""), rec.get("token", ""))
+            if (
+                rec.get("authorized", True)
+                and accounts.get(rec["account"], {}).get("enabled")
+                and any(cap and hmac.compare_digest(digest, cap) for cap in caps)
+            ):
+                return role, identity, rec["account"]
     return None
+
+
+async def accept(path, headers):
+    clean = path.split("?", 1)[0]
+    if clean == PATH:
+        if not authenticated(headers):
+            return HTTPStatus.UNAUTHORIZED, [], b""
+        return None
+    if clean == EVENTS_PATH:
+        if not authenticated_events(headers):
+            return HTTPStatus.UNAUTHORIZED, [], b""
+        return None
+    return HTTPStatus.NOT_FOUND, [], b""
 
 
 async def receive(ws, writer):
@@ -108,7 +150,73 @@ async def monitor(ws, identity):
                 return
 
 
-async def tunnel(ws, _path):
+async def push_events(ws):
+    principal = authenticated_events(ws.request_headers)
+    if not principal or EVENT_SUBSCRIBERS[principal] >= 4 or sum(EVENT_SUBSCRIBERS.values()) >= 128:
+        await ws.close(1008)
+        return
+    EVENT_SUBSCRIBERS[principal] += 1
+    role, identity, account = principal
+    last_seq = 0
+    last_mtime_ns = -1
+    last_auth_check = time.monotonic()
+    try:
+        ev_path = events_file()
+        if ev_path.is_file():
+            try:
+                existing = json.loads(ev_path.read_text(encoding="utf-8"))
+                last_seq = max((int(e.get("seq", 0)) for e in existing if isinstance(e, dict)), default=0)
+                last_mtime_ns = ev_path.stat().st_mtime_ns
+            except (OSError, ValueError):
+                pass
+        await ws.send(json.dumps({"type": "connected", "role": role, "serverTime": int(time.time())}))
+        while True:
+            await asyncio.sleep(0.3)
+            now = time.monotonic()
+            if now - last_auth_check >= 5.0:
+                last_auth_check = now
+                if authenticated_events(ws.request_headers) != principal:
+                    await ws.close(1008)
+                    return
+            try:
+                mtime_ns = ev_path.stat().st_mtime_ns
+            except OSError:
+                continue
+            if mtime_ns == last_mtime_ns:
+                continue
+            last_mtime_ns = mtime_ns
+            try:
+                records = json.loads(ev_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            for item in records:
+                if not isinstance(item, dict):
+                    continue
+                seq = int(item.get("seq", 0))
+                if seq <= last_seq:
+                    continue
+                last_seq = seq
+                if item.get("account") != account:
+                    continue
+                if role == "device" and item.get("type") == "session_revoked" and item.get("deviceId") not in (None, identity):
+                    continue
+                await ws.send(json.dumps(item, ensure_ascii=False))
+    except (OSError, TimeoutError, ConnectionClosed):
+        pass
+    finally:
+        EVENT_SUBSCRIBERS[principal] -= 1
+        if not EVENT_SUBSCRIBERS[principal]:
+            del EVENT_SUBSCRIBERS[principal]
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+
+async def tunnel(ws, path):
+    if path.split("?", 1)[0] == EVENTS_PATH:
+        await push_events(ws)
+        return
     identity = authenticated(ws.request_headers)
     if not identity or ACTIVE[identity] >= 2 or sum(ACTIVE.values()) >= 64:
         await ws.close(1008)
